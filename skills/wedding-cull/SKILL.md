@@ -1,11 +1,11 @@
 ---
 name: wedding-cull
-description: Use when finishing or culling a photo shoot shot as Canon RAW (CR3 + XMP sidecars), wedding or not - applying a Lightroom/Camera Raw preset ("filter") or lens correction to the selected photos, toning down a look that came out too dark or over-edited, straightening crooked or tilted photos (wrong angle, sloping horizon), cropping to the rule of thirds, exporting RAWs to JPG through Photoshop, or culling a wedding into a delivery, backup bench and portfolio
+description: Use when finishing or culling a photo shoot shot as Canon RAW (CR3 + XMP sidecars), wedding or not - applying a Lightroom/Camera Raw preset ("filter") or lens correction to the selected photos, toning down a look that came out too dark or over-edited, straightening crooked or tilted photos (wrong angle, sloping horizon), cropping to the rule of thirds, exporting RAWs to JPG through Photoshop, turning the rated photos into a finished gallery with no repeats and colours fixed photo by photo in Photoshop, or culling a wedding into a delivery, backup bench and portfolio
 ---
 
 # Wedding cull and RAW finishing
 
-Edits go into the XMP sidecars and render through Adobe's own engine. RAW pixels are never touched, Lightroom can still undo everything, and the JPGs come out of Photoshop/Camera Raw. Every job runs through `photo.py` next to this file; the full wedding cull is in `pipeline.md`.
+Edits go into the XMP sidecars and render through Adobe's own engine. RAW pixels are never touched, Lightroom can still undo everything, and the JPGs come out of Photoshop/Camera Raw. Every job runs through `photo.py` next to this file; the full wedding cull is in `pipeline.md`, finishing a gallery photo by photo in Photoshop in `gallery.md`.
 
 ## Hard rules
 
@@ -36,6 +36,7 @@ Run `uv run <this-skill-dir>/photo.py <job> ...` from any folder; `--help` lists
 | the reviewed crops | `apply RAWDIR OUTDIR` | sidecars written, JPGs of exactly those frames |
 | JPGs of every selected photo | `export RAWDIR OUTDIR [MIN]` | renders every selected frame, cropped ones again too; same-name JPGs are overwritten |
 | a wedding culled | read `pipeline.md` | |
+| a finished gallery: no repeats, tilt, crop and colours fixed photo by photo | read `gallery.md` | |
 
 - Vetoes: `proposals.json` in the work folder maps file-name stem → proposal, with the reason in `"why"`. Set a frame's `"crop"` to `null` to keep only the straightening, its `"level"` to `false` to drop the straightening (or `true` to force it where the check left the frame as shot); delete its entry to leave it as shot. Rerunning `crop` rebuilds the file and loses the vetoes.
 - Run `preset` before `crop`, or give `crop` the PRESET.xmp and AMOUNT that `preset` will get: its renders, and with them the straightening check and the sheet, need the lens correction and look `apply` will find. `preset` copies every crs tag in the preset, so list them first: `exiftool -s -XMP-crs:all PRESET.xmp`. Two kinds need the user's say before writing, with a copy without them on offer (`exiftool -o COPY.xmp -XMP-crs:TAG= ... PRESET.xmp`): Exposure2012, WhiteBalance, ColorTemperature or Tint overwrite the user's own; HasCrop True or a PerspectiveUpright other than Off make `crop` skip every frame, because it leaves frames that already have a crop or an Upright mode alone.

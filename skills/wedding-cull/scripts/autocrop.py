@@ -96,16 +96,20 @@ def turned(b, f):
                                          np.float32([kf[x.trainIdx].pt for x in m]))
     return None if M is None or inl.sum() < 30 else float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
 
-def roll(img):
-    """Camera roll in degrees from the long near-vertical lines; None below 4 lines. Pitch makes true verticals
-    lean in proportion to their distance from the centre column, so fit lean(x) = k*(x - 0.5) + roll."""
+def uprights(img):
+    """Long near-vertical lines as (x1, y1, x2, y2, lean, length); lean = the clockwise turn, in degrees, that makes it plumb."""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    h, w = g.shape
     segs = cv2.createLineSegmentDetector().detect(g)[0]
     v = []
     for x1, y1, x2, y2 in ([] if segs is None else segs.reshape(-1, 4)):
         n, a = np.hypot(x2 - x1, y2 - y1), (np.degrees(np.arctan2(x2 - x1, y2 - y1)) + 90) % 180 - 90  # 0 = vertical
-        if n > .08 * h and abs(a) < 15: v.append(((x1 + x2) / 2 / w - .5, a, n))
+        if n > .08 * g.shape[0] and abs(a) < 15: v.append((x1, y1, x2, y2, a, n))
+    return v
+
+def roll(img):
+    """Camera roll in degrees from the long near-vertical lines; None below 4 lines. Pitch makes true verticals
+    lean in proportion to their distance from the centre column, so fit lean(x) = k*(x - 0.5) + roll."""
+    v = [((x1 + x2) / 2 / img.shape[1] - .5, a, n) for x1, _, x2, _, a, n in uprights(img)]
     if len(v) < 4: return None
     x, y, wt = (np.array(c) for c in zip(*v))
     keep = np.ones(len(v), bool)
