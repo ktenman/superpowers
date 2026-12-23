@@ -8,6 +8,9 @@ import { after, test } from 'node:test';
 
 const installer = fileURLToPath(new URL('../../scripts/install.js', import.meta.url));
 const id = 'superpowers@superpowers-dev';
+// Without the filter, a signed-in Codex first downloads OpenAI's whole plugin
+// catalog, which can take longer than the installer's timeout.
+const codexList = 'plugin list --marketplace superpowers-dev --json';
 
 test('fork Claude updates remain commit-derived across upstream version bumps', () => {
   const read = path => JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8'));
@@ -175,7 +178,7 @@ test('installs Claude from GitHub with explicit user scope', t => {
 test('installs Codex using add with the selected ref', t => {
   const result = run(t, { codex: {
     'plugin marketplace list --json': { json: { marketplaces: [] } },
-    'plugin list --json': [{ json: { installed: [], available: [] } }, { json: { installed: [{ pluginId: id, enabled: true, installed: true }], available: [] } }],
+    [codexList]: [{ json: { installed: [], available: [] } }, { json: { installed: [{ pluginId: id, enabled: true, installed: true }], available: [] } }],
     'plugin marketplace add ktenman/superpowers --ref feature/install --json': { json: { marketplaceName: 'superpowers-dev', alreadyAdded: false } },
     [`plugin add ${id} --json`]: { json: { pluginId: id, version: '6.4.1' } },
   } }, { args: ['--ref', 'feature/install'] });
@@ -199,7 +202,7 @@ const codexPlugin = { pluginId: id, installed: true, enabled: true, version: '6.
 function codexState(plugin = codexPlugin) {
   return {
     'plugin marketplace list --json': { json: { marketplaces: [codexMarketplace] } },
-    'plugin list --json': { json: { installed: [plugin], available: [] } },
+    [codexList]: { json: { installed: [plugin], available: [] } },
     'plugin marketplace add ktenman/superpowers --ref main --json': { json: { marketplaceName: 'superpowers-dev', alreadyAdded: true } },
     'plugin marketplace upgrade superpowers-dev --json': { json: { selectedMarketplaces: ['superpowers-dev'], upgradedRoots: [], errors: [] } },
   };
@@ -356,7 +359,7 @@ test('success output from a native command still requires an installed plugin', 
 
 test('reports an unexpected enabled-state change instead of claiming it was preserved', t => {
   const commands = codexState();
-  commands['plugin list --json'] = [{ json: { installed: [{ ...codexPlugin, enabled: false }] } }, { json: { installed: [codexPlugin] } }];
+  commands[codexList] = [{ json: { installed: [{ ...codexPlugin, enabled: false }] } }, { json: { installed: [codexPlugin] } }];
   const result = run(t, { codex: commands });
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /enabled state changed/);
@@ -365,7 +368,7 @@ test('reports an unexpected enabled-state change instead of claiming it was pres
 
 test('an existing marketplace with a missing plugin recovers on rerun', t => {
   const commands = codexState();
-  commands['plugin list --json'] = [{ json: { installed: [] } }, { json: { installed: [codexPlugin] } }];
+  commands[codexList] = [{ json: { installed: [] } }, { json: { installed: [codexPlugin] } }];
   commands[`plugin add ${id} --json`] = { json: { pluginId: id } };
   const result = run(t, { codex: commands });
   assert.equal(result.status, 0, result.output);

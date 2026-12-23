@@ -96,7 +96,9 @@ function installCodex(ref) {
   const marketplace = manifest('.agents/plugins/marketplace.json').name;
   const id = `${manifest('.codex-plugin/plugin.json').name}@${marketplace}`;
   const marketplaces = array(command('codex', ['plugin', 'marketplace', 'list', '--json'])?.marketplaces, 'codex marketplaces');
-  const installedPlugin = () => array(command('codex', ['plugin', 'list', '--json'])?.installed, 'codex plugins').find(p => p.pluginId === id);
+  // Without --marketplace, a signed-in Codex first downloads OpenAI's whole
+  // plugin catalog, which can take longer than our timeout.
+  const installedPlugin = () => array(command('codex', ['plugin', 'list', '--marketplace', marketplace, '--json'])?.installed, 'codex plugins').find(p => p.pluginId === id);
   const existing = marketplaces.find(m => m.name === marketplace);
   const installed = installedPlugin();
   if (existing && (existing.marketplaceSource?.sourceType !== 'git' || !forkSource(existing.marketplaceSource?.source))) {
