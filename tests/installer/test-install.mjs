@@ -363,6 +363,7 @@ test('reports an unexpected enabled-state change instead of claiming it was pres
   const result = run(t, { codex: commands });
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /enabled state changed/);
+  assert.doesNotMatch(result.output, /codex plugin list --json/);
   assert.doesNotMatch(result.output, /disabled, preserved/);
 });
 

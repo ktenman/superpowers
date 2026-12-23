@@ -63,7 +63,7 @@ function requireFork(cli, marketplace, id, source, ref) {
 function summary(cli, before, after) {
   if (!after) throw new Error(`${cli}: plugin is not installed after the native command completed`);
   if (typeof after.enabled !== 'boolean') throw new Error(`${cli}: plugin list did not report enabled state`);
-  if (before && before.enabled !== after.enabled) throw new Error(`${cli}: enabled state changed unexpectedly; inspect it with ${cli} plugin list --json`);
+  if (before && before.enabled !== after.enabled) throw new Error(`${cli}: enabled state changed unexpectedly; inspect it with the plugin list command above`);
   const state = after.enabled ? 'enabled' : before ? 'disabled, preserved' : 'disabled';
   console.log(`${cli}: ${before ? 'updated' : 'installed'} (${state}${after.version ? `, version ${after.version}` : ''}). Restart the harness to load the skills.`);
 }
