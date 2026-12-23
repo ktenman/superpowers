@@ -63,7 +63,7 @@ function requireFork(cli, marketplace, id, source, ref) {
 function summary(cli, before, after) {
   if (!after) throw new Error(`${cli}: plugin is not installed after the native command completed`);
   if (typeof after.enabled !== 'boolean') throw new Error(`${cli}: plugin list did not report enabled state`);
-  if (before && before.enabled !== after.enabled) throw new Error(`${cli}: enabled state changed unexpectedly; inspect it with ${cli} plugin list --json`);
+  if (before && before.enabled !== after.enabled) throw new Error(`${cli}: enabled state changed unexpectedly; inspect it with the plugin list command above`);
   const state = after.enabled ? 'enabled' : before ? 'disabled, preserved' : 'disabled';
   console.log(`${cli}: ${before ? 'updated' : 'installed'} (${state}${after.version ? `, version ${after.version}` : ''}). Restart the harness to load the skills.`);
 }
@@ -96,7 +96,9 @@ function installCodex(ref) {
   const marketplace = manifest('.agents/plugins/marketplace.json').name;
   const id = `${manifest('.codex-plugin/plugin.json').name}@${marketplace}`;
   const marketplaces = array(command('codex', ['plugin', 'marketplace', 'list', '--json'])?.marketplaces, 'codex marketplaces');
-  const installedPlugin = () => array(command('codex', ['plugin', 'list', '--json'])?.installed, 'codex plugins').find(p => p.pluginId === id);
+  // Without --marketplace, a signed-in Codex first downloads OpenAI's whole
+  // plugin catalog, which can take longer than our timeout.
+  const installedPlugin = () => array(command('codex', ['plugin', 'list', '--marketplace', marketplace, '--json'])?.installed, 'codex plugins').find(p => p.pluginId === id);
   const existing = marketplaces.find(m => m.name === marketplace);
   const installed = installedPlugin();
   if (existing && (existing.marketplaceSource?.sourceType !== 'git' || !forkSource(existing.marketplaceSource?.source))) {
