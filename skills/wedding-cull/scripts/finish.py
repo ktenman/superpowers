@@ -126,7 +126,7 @@ def solve(rgb, skin, white, kind, target, wb=True, ev=None, skin_fade=None):
     L, C = skin_LC(rgb[skin]) if skin.any() else (None, None)
     if ev: layers.append(brightness(*ev, blacks(rgb)))
     elif L and flash and L < target[0] - 7: layers.append(lift(rgb, skin, target[0] - 4))
-    elif L and not flash: layers.append(lift(rgb, skin, (L + target[0]) / 2))
+    elif L and not flash and L < target[0]: layers.append(lift(rgb, skin, (L + target[0]) / 2))
     if skin_fade is None and C and not flash:
         px = simulate(rgb[skin], [l for l in layers if l["name"] == "Brightness"])
         skin_fade = min(range(81), key=lambda k: abs(skin_LC(simulate(px, [fade(k)]))[1] - (C + target[1]) / 2))
@@ -197,7 +197,9 @@ def plan(a):
     H, W = img.shape[:2]
     x, y, size = a.crop or (0, 0, 1)
     crop = fit_inside([x, y, x + size, y + size], W, H, a.rotate)
-    if crop[2] - crop[0] < .8: sys.exit(f"the crop keeps {crop[2] - crop[0]:.0%} of each side; 80% is the least")
+    kept = round(crop[2] - crop[0], 3)
+    if kept < .8: sys.exit(f"after the turn the crop keeps {kept:.1%} of each side; 80% is the least: move it away from the edge")
+    if a.crop and kept < size - .002: print(f"the turn shrinks the crop to {crop[0]:.3f},{crop[1]:.3f},{kept}; further from the edge it keeps its size")
     rgb, inside = img[..., ::-1] / 255, view(crop, img)
     skin, head = skin_mask(img)
     skin, white, rgb_in = skin[inside], (white_mask(rgb) & ~head)[inside], rgb[inside]  # judge what will be seen, not what the crop cuts
@@ -209,6 +211,8 @@ def plan(a):
               open(os.path.join(a.outdir, "plan.json"), "w"), indent=1)
     for l in layers: print(l["name"], l["args"], *([f"opacity {l['opacity']}"] if "opacity" in l else []))
     if not skin.any() and not a.ev: print("no face: set --ev and --skin-fade by eye, from a finished photo in the same light")
+    if skin.any() and not a.ev and any(l["name"] == "Brightness" for l in layers):
+        print("Brightness lifts the faces towards --skin: right in a dark photo, wrong on dark skin (--ev=0,1 leaves it out)")
     for name, p in (("before", rgb_in), ("after", after)):
         px = lab(p)
         print(f"{name:6}", *(f"{n} L{np.median(px[m][:, 0]):.0f} a{np.median(px[m][:, 1]):+.0f} b{np.median(px[m][:, 2]):+.0f} "
@@ -262,7 +266,7 @@ def check(a):
     y, x = np.unravel_index(d.argmax(), d.shape)
     off = ["does not look like the plan"] if d.mean() > 1.7 or d.max() > 6 else []
     data = open(a.final, "rb").read()
-    if not (b"ICC_PROFILE" in data and b"sRGB" in data): off.append("no sRGB profile")
+    if not (b"ICC_PROFILE" in data and b"sRGB" in data): off.append("no sRGB profile, see Camera Raw's workflow options")
     if max(final.shape[:2]) > JPG: off.append(f"over {JPG} px")
     print(f"dE {d.mean():.1f} on average, {d.max():.1f} at {(x + .5) / d.shape[1]:.2f},{(y + .5) / d.shape[0]:.2f}  {final.shape[1]}x{final.shape[0]}  "
           + ("OFF: " + ", ".join(off) if off else "MATCH"))
@@ -282,6 +286,7 @@ def selftest():
     face = patch(45, 50, 50)
     near(skin_LC(simulate(face, solve(face, full, ~full, "noflash", (69, 27)))[full]), (57, 38.5), 1)
     assert solve(patch(66, 40, 50), full, ~full, "flash", (69, 27)) == []
+    assert solve(patch(80, 20, 50), full, ~full, "noflash", (69, 27)) == []  # a face in good light is not darkened
     near(skin_LC(simulate(patch(50, 30, 50), solve(patch(50, 30, 50), full, ~full, "flash", (69, 27)))[full])[0], 65, 1)
     warm = patch(80, 14, 60)
     near(np.median(lab(simulate(warm, solve(warm, ~full, full, "flash", (69, 27))))[full], 0)[1:], WHITES, 1)
@@ -301,6 +306,10 @@ def selftest():
         near([l[4] for l in uprights(load(f"{d}/post.png"))], 2.86, .3)
         turned = load(f"{d}/post.png", 2.86)
         near([l[4] for l in uprights(turned[100:900, 100:1500])], 0, .3)
+        with contextlib.redirect_stdout(io.StringIO()):  # the smallest crop is allowed wherever it lies
+            run(plan, img=f"{d}/post.png", kind="noflash", outdir=d, skin=[69, 27], rotate=0., crop=[.05, .1, .8], box=None,
+                fade=38, feather=.015, ev=None, skin_fade=None, no_wb=False)
+        near(json.load(open(f"{d}/plan.json"))["crop"], [.05, .1, .85, .9], 1e-6)
         # the calls: the turn first, the boxes of a layer as one selection feathered once, the PSD before the resize
         json.dump({"rotate": 2.1, "crop": [.1, .1, .9, .9], "layers": [brightness(.4, 1.2, .001),
                    fade(38, boxes=[[0, 0, .5, .5], [.5, 0, 1, .5]], feather=.015)]}, open(f"{d}/plan.json", "w"))
@@ -343,7 +352,7 @@ if __name__ == "__main__":
     s.add_argument("--box", type=nums(4), action="append", metavar="L,T,R,B", help="an area of coloured light to calm; repeat it")
     s.add_argument("--fade", type=int, default=38, help="%% the boxes go towards grey (default 38)")
     s.add_argument("--feather", type=float, default=.015, help="their soft edge, fraction of the long edge (default 0.015)")
-    s.add_argument("--ev", type=nums(2), metavar="EV,GAMMA", help="brightness by eye")
+    s.add_argument("--ev", type=nums(2), metavar="EV,GAMMA", help="brightness by eye, written --ev=-0.3,1.1; 0,1 changes nothing")
     s.add_argument("--skin-fade", type=int, metavar="K", help="%% the whole photo goes towards grey, by eye; 0 = none")
     s.add_argument("--no-wb", action="store_true", help="leave the whites alone")
     s = sub.add_parser("steps")
@@ -357,4 +366,6 @@ if __name__ == "__main__":
         if a.crop and not (min(a.crop[:2]) >= 0 and .8 <= a.crop[2] <= 1.0001 - max(a.crop[:2])): ap.error("--crop: SIZE is 0.8 or more, inside the photo")
         for b in a.box or []:
             if not (0 <= b[0] < b[2] <= 1 and 0 <= b[1] < b[3] <= 1): ap.error("--box: L < R and T < B, all from 0 to 1")
+        if not (0 <= a.fade <= 100 and 0 <= (a.skin_fade or 0) <= 100 and a.feather > 0 and (not a.ev or a.ev[1] > 0)):
+            ap.error("--fade and --skin-fade: 0 to 100; --feather and GAMMA: above 0")
     sys.exit({"tilt": tilt, "skin": skin, "plan": plan, "steps": steps, "check": check, "selftest": lambda _: selftest()}[a.cmd](a))

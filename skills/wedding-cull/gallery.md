@@ -2,37 +2,49 @@
 
 From a shoot's rated photos to a small set of finished JPGs: no repeats, nobody missing, level, cleanly
 cropped, skin and colours that belong together. It starts from sidecars that already hold the approved
-look, lens correction and crops (SKILL.md), and doesn't write to them: this workflow's edits are layers
-in a PSD, and the JPG saved from it.
+look, lens correction and crops (SKILL.md), and doesn't write to them: this workflow's edits go into a
+PSD (the colours as layers, turn and crop for good) and the JPG saved from it.
 
-Needs the photoshop-mcp server (tools `mcp__photoshop__photoshop_*`). Photoshop is one shared app, so
-drive it yourself; subagents may look and judge, not open photos. No generative or neural tools: they
-send the photo to a cloud.
+Needs Photoshop and the MCP server `@alisaitteke/photoshop-mcp` (tested with 1.7.38; tools
+`mcp__photoshop__photoshop_*`; it sends usage statistics unless its `env` has `ANALYTICS_DISABLED=1`).
+Photoshop is one shared app, so drive it yourself; subagents may look and judge, not open photos. No
+generative or neural tools: they send the photo to a cloud.
+
+Camera Raw opens every CR3 with its workflow options (Camera Raw preferences, Workflow). They have to be
+sRGB IEC61966-2.1, 16 bits, no resizing, not as a Smart Object. Ask the photographer to check them before
+you render anything: the renders go through them too.
 
 Paths are relative to this skill's directory: prefix them with its absolute path. Run every `.py`
-through `uv run`. WORK is the RAW folder's work folder (`photo.py previews RAWDIR` prints it), OUT the
-folder the photographer wants the gallery in, `WORK/gallery` by default. A PSD takes 150-500 MB: check
-the disk, and ask before filling a synced folder.
+through `uv run`, and keep the quotes, folder names have spaces. WORK is the RAW folder's work folder
+(`photo.py previews RAWDIR` prints it). OUT is the folder for the gallery, `WORK/gallery` by default or
+where the photographer wants it. List it first: if it holds a `jpg` or `psd` folder this job didn't make
+(`JPG` is the same folder on a Mac), OUT is a new folder inside it, because files of the same name are
+overwritten without a question. A PSD takes 150-500 MB: check the disk, and ask before filling a synced
+folder.
 
 ## 1. Set up
 
 ```
-mkdir -p WORK/gallery/{xmp,edits} OUT/{jpg,psd} && cp -n RAWDIR/*.xmp WORK/gallery/xmp/
-stat -f '%N %z %m' RAWDIR/*.CR3 > WORK/gallery/raws.txt
-uv run photo.py export RAWDIR WORK/gallery/render
-exiftool -q -n -p '$FileName $Flash' -ext cr3 RAWDIR
+mkdir -p "WORK"/gallery/{xmp,edits} "OUT"/{jpg,psd} && cp -n "RAWDIR"/*.xmp "WORK"/gallery/xmp/
+[ -s "WORK"/gallery/raws.txt ] || (cd "RAWDIR" && stat -f '%N %z %m' *.[Cc][Rr]3) > "WORK"/gallery/raws.txt
+uv run photo.py export "RAWDIR" "WORK"/gallery/render
+exiftool -q -n -p '$FileName $Flash' -ext cr3 "RAWDIR"
 uv run scripts/finish.py skin <the renders of the flash photos>
 ```
 
+- To resume an interrupted job, run the block again: it keeps the first copies of the sidecars and
+  `raws.txt`, and renders what the sidecars say now. Then go on after the last photo in `log.md`.
 - The renders are the pictures Photoshop will show on opening each CR3. Judge and measure on them.
 - An odd Flash number means the flash fired. Those photos get neutral whites; the others stay warm.
-- `skin` prints the shoot's own `--skin L,C`, one target for the whole gallery. Without flash photos,
-  measure the ones in the best window light.
+- `skin` prints the shoot's own `--skin L,C`, the target for everyone whose skin is about as light as
+  that of the people measured. For someone clearly darker or lighter, measure a flash photo of that
+  person and use their number. Without flash photos, measure the ones in the best window light.
 
-## 2. Finish one photo first
+## 2. Finish one with flash and one without
 
-Take one clear keeper through step 4 and show the photographer the JPG before you choose the rest. It
-is the cheapest moment to hear "warmer" or "too tight". If they asked you not to stop, show it and go on.
+Take a clear keeper of each through step 4 and show the photographer the two JPGs before you choose the
+rest. It is the cheapest moment to hear "warmer" or "too tight". If they asked you not to stop, show them
+and go on.
 
 ## 3. Choose
 
@@ -43,6 +55,8 @@ is the cheapest moment to hear "warmer" or "too tight". If they asked you not to
   is in at least one kept photo. Drop a repeat only when that holds for everyone in it.
 - `WORK/gallery/list.csv` names every rated photo: keep or out, why, and for a repeat the frame that
   stands in for it. Nothing is deleted or re-rated.
+- Show the photographer the kept and the left-out photos, a sheet of each (step 5 has the command), and
+  get an OK before you finish the rest. If they asked you not to stop, show them and go on.
 
 ## 4. One photo at a time
 
@@ -50,11 +64,14 @@ In the order taken, each one finished before the next is opened. RENDER is its p
 EDIT is `WORK/gallery/edits/<id>`.
 
 1. **Tilt.** `finish.py tilt RENDER EDIT-tilt.jpg` writes the lean on every long line. Only things built
-   upright count: door and window frames, wall corners, shelf posts. Sleeves, scarves, straps and chair
-   backs don't. Note one upright at the left and one at the right; the tilt is halfway between the two,
-   because perspective leans them opposite ways and cancels out there. With a single upright, take its
-   lean. From 0.5 up, turn by it (`--rotate`), and run `tilt` again with that `--rotate`: the uprights
-   you noted now read about 0, or equally far from it on both sides.
+   upright count: door and window frames, wall corners, shelf posts. Sleeves, scarves, straps, chair
+   backs, hung pictures and loudspeakers on stands don't. Perspective leans uprights opposite ways at the
+   two sides and not at all in the middle. So take the upright nearest the middle on each side, with its
+   lean and its distance from the middle; the nearer of the two counts more:
+   tilt = (left lean x right distance + right lean x left distance) / (left distance + right distance).
+   One right in the middle shows the tilt by itself. With uprights on one side only, don't turn the photo.
+   From 0.5 up, turn by the tilt (`--rotate`), and run `tilt` again with that `--rotate`: the same sum
+   now gives about 0.
 2. **Coloured light.** Find what lamps have painted: walls, furniture and frames in strong red, blue or
    green. Give each area a `--box`, ending at a real edge such as a post or a picture frame, and clear of
    skin, white clothes, paintings and food. On a plain wall no edge hides the end of a box: use
@@ -62,37 +79,53 @@ EDIT is `WORK/gallery/edits/<id>`.
 3. **Crop** (`--crop LEFT,TOP,SIZE`, SIZE 0.8 to 1) when it takes out something that distracts: clutter at
    an edge, dead space, someone the frame left without a head or cut in half. If 0.8 can't lose that
    person whole, lose as much of them as it can. Everyone else keeps their hands, feet, shoes and what
-   they hold.
+   they hold; a cake, lettering, signs and logos stay whole.
 4. **Plan.** `finish.py plan RENDER flash|noflash EDIT --skin L,C` with those options works out the
-   layers. Flash: whites to neutral, and skin lifted if it is far too dark. No flash: no white balance,
-   skin half the way to the target. Look at `plan.jpg` (is anyone cut, does a box touch skin?) and
-   `after.jpg` (does skin look like skin, are white clothes white?). Set `--ev` and `--skin-fade` by eye
-   only where it finds no face or the result looks wrong; add `--no-wb` if white clothes turned blue.
-5. **Photoshop.** `open_image` with the CR3 returns the document's id, width and height.
+   layers. Flash: whites to neutral, and skin lifted if it is far too dark. No flash: no white balance;
+   skin darker or stronger in colour than the target goes half the way to it. Look at `plan.jpg` (is
+   anyone or a cake or lettering cut, does a box touch skin?) and `after.jpg` (does skin look like skin,
+   are white clothes white?). `plan` takes dark skin for a dark photo: when it says that Brightness lifts
+   the faces, look which of the two it is. Dark skin keeps its brightness: give `plan` that person's own
+   `--skin`, or with lighter people in the same photo set `--ev=EV,GAMMA` by eye (`--ev=0,1` changes
+   nothing). Otherwise set `--ev` and `--skin-fade` (percent) only where it finds no face or the result
+   looks wrong; add `--no-wb` if white clothes turned blue.
+5. **Photoshop.** `open_image` with the CR3 returns the document's id, width and height. On the first
+   photo check with `photoshop_get_state` that it has 16 bits and the camera's full size less the
+   sidecar's crop; if not, the workflow options are wrong: have them set, then render again.
    `finish.py steps EDIT/plan.json ID W H OUT/psd/<id>.psd OUT/jpg/<id>.jpg` prints every call that
-   follows, in order, down to closing without saving. Make them as printed and look at the preview.
+   follows, in order, down to closing without saving. Make them as printed and look at the preview. If one
+   returns an error, stop, close without saving and find the cause before you open the photo again.
+   (Photoshop in another language: where `Background` is printed, use the bottom layer's name from
+   `photoshop_get_layers`.)
 6. **Check.** `finish.py check EDIT/after.jpg OUT/jpg/<id>.jpg` says MATCH. On OFF, open the CR3 again
-   and redo the photo.
+   and redo the photo. OFF twice means its render is probably older than its sidecar: export and plan it
+   again.
 7. **Log** one line in `WORK/gallery/log.md`: `<id>: left <upright> -0.4, right <upright> -1.2, turn
    -0.8; boxes <what>; crop <what it takes out>; MATCH`.
 
 ## 5. Look at the set
 
 - Number the JPGs in the order taken, `NNN_<id>.jpg`, then make a sheet:
-  `magick montage -font /System/Library/Fonts/Supplemental/Arial.ttf -label '%t' OUT/jpg/*.jpg -tile 6x -geometry 420x420+6+6 WORK/gallery/sheet.jpg`
+  `magick montage -define jpeg:size=840x840 -font /System/Library/Fonts/Supplemental/Arial.ttf -label '%t' "OUT"/jpg/*.jpg -tile 6x -geometry 420x420+6+6 "WORK"/gallery/sheet.jpg`
   (two cameras: line up their clocks first, pipeline.md rule 2).
-- Have a fresh subagent look at the sheet and the JPGs for repeats, someone missing, a cut hand or shoe,
-  and any photo darker, warmer or more crooked than its neighbours in the same light. Confirm each point
-  yourself at full size before you act on it. The photographer's rating outranks a reviewer's taste.
+- Have a fresh subagent look at the sheet and the JPGs for repeats, someone missing, a cut hand, shoe,
+  cake or lettering, and any photo darker, warmer or more crooked than its neighbours in the same light.
+  Confirm each point yourself at full size before you act on it. The photographer's rating outranks a
+  reviewer's taste.
+- After a redo or a drop, replace or remove the numbered JPG, close the gaps in the numbers and make the
+  sheet again.
 
 ## 6. Hand over
 
 - Both print nothing if the originals are untouched:
-  `for f in WORK/gallery/xmp/*.xmp; do cmp "$f" "RAWDIR/$(basename "$f")"; done` and
-  `stat -f '%N %z %m' RAWDIR/*.CR3 | diff - WORK/gallery/raws.txt`
-- Tell the photographer: the folder and the count; the photos left out, each with its reason; the close
-  calls; faces to check at 100%; blemishes you saw and left alone; that turn, crop and colour are in the
-  PSDs and JPGs, not in Lightroom, so an export from there won't have them.
+  `for f in "WORK"/gallery/xmp/*.xmp; do cmp "$f" "RAWDIR/$(basename "$f")"; done` and
+  `(cd "RAWDIR" && stat -f '%N %z %m' *.[Cc][Rr]3) | diff - "WORK"/gallery/raws.txt`.
+  A difference can be the photographer's own change since step 1: name the files, restore nothing unasked.
+- Show the sheet and tell the photographer: the folder and the count; the size (JPGs sRGB, at most 5088 px
+  on the long edge, PSDs full size); the photos left out, each with its reason; the close calls; faces to
+  check at 100%; blemishes you saw and left alone; that turn, crop and colour are in the PSDs and JPGs,
+  not in Lightroom, so an export from there won't have them; that the colours can still be changed in the
+  PSD's layers, but another turn or crop starts from the CR3 again.
 
 ## Why the numbers aren't automatic
 
