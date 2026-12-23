@@ -39,6 +39,7 @@ suites=(
   "bash tests/diagnosing-superpowers/test-skill-structure.sh"
   "bash tests/claude-code/test-sdd-workspace.sh"
   "bash tests/claude-code/test-worktree-path-policy.sh"
+  "bash tests/claude-code/test-worktree-finishing-mechanics.sh"
   "bash tests/claude-code/test-executing-plans-scripts.sh"
   "bash tests/kimi/run-tests.sh"
   "bash tests/devin/test-devin-plugin.sh"
