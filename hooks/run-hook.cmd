@@ -1,4 +1,4 @@
-:; [ "${BASH:-}" -ef "$0" ] && BASH=bash # exec'd without a shell on macOS, $BASH names this file; exec'ing it below would loop forever
+:; [ "${BASH:-}" -ef "$0" ] && BASH= # exec'd without a shell on macOS, $BASH names this file; exec'ing it below would loop forever
 :; [ $# -ge 1 ] || exit 0
 :; case "$0" in */*|*\\*) SCRIPT_DIR="${0%[/\\]*}" ;; *) SCRIPT_DIR="." ;; esac
 :; if [ -n "${BASH:-}" ]; then shell="$BASH"; elif command -v bash >/dev/null 2>&1; then shell="bash"; elif command -v zsh >/dev/null 2>&1; then shell="zsh"; elif command -v sh >/dev/null 2>&1; then shell="sh"; elif [ -x /bin/sh ]; then shell="/bin/sh"; else exit 0; fi
