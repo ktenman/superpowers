@@ -18,11 +18,14 @@ echo "test-run-hook-direct-exec: starting run-hook.cmd with itself as argv[0]"
 # The relative spelling is the one hooks-cursor.json uses: bash makes $BASH
 # absolute, so $BASH and $0 then name the same file with different strings.
 cd "$REPO_ROOT"
+# With an empty PATH the wrapper must still get to its /bin/sh fallback.
 for wrapper in "$REPO_ROOT/hooks/run-hook.cmd" ./hooks/run-hook.cmd; do
-  output="$(ulimit -t 5; exec -a "$wrapper" "$BASH" "$wrapper" session-start 2>&1)" \
-    || fail "run-hook.cmd started as $wrapper exited $?: ${output:-no output}"
-  grep -q 'You have superpowers' <<<"$output" \
-    || fail "run-hook.cmd started as $wrapper did not dispatch session-start"
+  for path in "$PATH" ""; do
+    output="$(ulimit -t 5; PATH="$path"; exec -a "$wrapper" "$BASH" "$wrapper" session-start 2>&1)" \
+      || fail "run-hook.cmd started as $wrapper with PATH='$path' exited $?: ${output:-no output}"
+    grep -q 'You have superpowers' <<<"$output" \
+      || fail "run-hook.cmd started as $wrapper with PATH='$path' did not dispatch session-start"
+  done
 done
 
 echo "PASS: run-hook.cmd dispatches session-start when \$BASH names the wrapper"
