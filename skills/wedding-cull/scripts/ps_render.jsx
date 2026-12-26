@@ -16,7 +16,7 @@ try {
         doc.resizeImage(w >= h ? UnitValue(maxEdge, "px") : undefined,
                         w >= h ? undefined : UnitValue(maxEdge, "px"), undefined, ResampleMethod.BICUBICSHARPER);
       var o = new JPEGSaveOptions();
-      o.quality = q; o.embedColorProfile = true; o.formatOptions = FormatOptions.STANDARDBASELINE;
+      o.quality = q; o.embedColorProfile = true; o.formatOptions = FormatOptions.PROGRESSIVE; o.scans = 5;
       doc.saveAs(new File(outDir + "/" + decodeURI(f.name).replace(/\.[^.]+$/, "") + ".jpg"), o, true, Extension.LOWERCASE);
       ok++;
     } catch (e) {
