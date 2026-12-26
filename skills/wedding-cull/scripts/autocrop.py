@@ -6,23 +6,26 @@
 """Rule-of-thirds crop proposals -> Camera Raw crop + Upright=Level in the XMP sidecars.
 
 Faces (YuNet) on the oriented previews decide the crop: the eye line goes on the upper third line,
-a single subject on the vertical third that leaves room where the face is turned (else the nearer
-third). An axis keeps the photographer's composition when reaching its third would cut more than
---min-keep of the frame (e.g. a deliberately centered portrait). Aspect ratio is kept.
+a single subject on the vertical third that leaves room where the face is turned. Whoever looks into
+the camera keeps the photographer's composition: in 210 finished pictures of two trips 56 of 84 such
+photos had the people in the middle. So does an axis where reaching the third would cut more than
+--min-keep of the frame. Aspect ratio is kept.
 Straightening is not set here: Upright=Level (crs 3) makes Camera Raw compute it at render
 time -- rotation + fill-zoom only, no perspective warp (verified in Photoshop 27.8). `level` then
 keeps it only on frames where that rotation measurably levels the as-shot frame.
 
-  propose --previews DIR --rawdir DIR --out proposals.json   prints ids, writes only the json
+  propose --previews DIR --rawdir DIR --out proposals.json   prints ids, writes only the json (photo.py adds --kinds)
   write   --proposals proposals.json --xmpdir DIR             prints ids; back DIR up first!
   level   --proposals proposals.json --before DIR --after DIR
-          before = the camera's own JPEGs; sets "level" per frame, prints the ids to re-render (crop, no Level)
+          before = the camera's own JPEGs; sets "level" and "turn" per frame, prints the ids to re-render (all with a crop)
   sheet   --proposals proposals.json --before DIR --after DIR --out sheet.jpg
           prints the files written: sheet.jpg, or sheet-1.jpg, sheet-2.jpg ... past PAGE frames
 """
-import argparse, json, os, subprocess, sys, tempfile
+import argparse, json, os, subprocess, sys, tempfile, unicodedata
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 import cv2, numpy as np
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from photo import framed, placed
 
 T = 1 / 3
 COMPOSE = 0.85  # YuNet score a face needs to steer the crop; every detection is still protected from cuts
@@ -60,11 +63,10 @@ def crop_for(faces, W, H, min_keep):
     gx0, gx1 = min(f[0] for f in sig), max(f[0] + f[2] for f in sig)
     sx = (gx0 + gx1) / 2 / W
     tx = None                                              # None = keep the composition on that axis
-    if len(sig) == 1:
-        f = sig[0]; yaw = (f[8] - (f[4] + f[6]) / 2) / max(abs(f[6] - f[4]), 1)  # nose vs eyes: + = faces right
-        tx = T if yaw > 0.2 else 2 * T if yaw < -0.2 else (T if sx < 0.5 else 2 * T)
-    elif len(sig) == 2 and gx1 - gx0 < W / 3:              # a close pair moves as one; groups keep their x
-        tx = T if sx < 0.5 else 2 * T
+    yaw = [(f[8] - (f[4] + f[6]) / 2) / max(abs(f[6] - f[4]), 1) for f in sig]  # nose vs eyes: + = faces right
+    if max(map(abs, yaw)) > 0.2:                           # who looks into the camera poses, and keeps their x
+        if len(sig) == 1: tx = T if yaw[0] > 0 else 2 * T
+        elif len(sig) == 2 and gx1 - gx0 < W / 3: tx = T if sx < 0.5 else 2 * T  # a close pair moves as one; groups keep their x
     ty = T
     s_x = fit(sx, tx) if tx else 1.0
     s_y = fit(ey, ty)
@@ -96,16 +98,20 @@ def turned(b, f):
                                          np.float32([kf[x.trainIdx].pt for x in m]))
     return None if M is None or inl.sum() < 30 else float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
 
-def roll(img):
-    """Camera roll in degrees from the long near-vertical lines; None below 4 lines. Pitch makes true verticals
-    lean in proportion to their distance from the centre column, so fit lean(x) = k*(x - 0.5) + roll."""
+def uprights(img):
+    """Long near-vertical lines as (x1, y1, x2, y2, lean, length); lean = the clockwise turn, in degrees, that makes it plumb."""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    h, w = g.shape
     segs = cv2.createLineSegmentDetector().detect(g)[0]
     v = []
     for x1, y1, x2, y2 in ([] if segs is None else segs.reshape(-1, 4)):
         n, a = np.hypot(x2 - x1, y2 - y1), (np.degrees(np.arctan2(x2 - x1, y2 - y1)) + 90) % 180 - 90  # 0 = vertical
-        if n > .08 * h and abs(a) < 15: v.append(((x1 + x2) / 2 / w - .5, a, n))
+        if n > .08 * g.shape[0] and abs(a) < 15: v.append((x1, y1, x2, y2, a, n))
+    return v
+
+def roll(img):
+    """Camera roll in degrees from the long near-vertical lines; None below 4 lines. Pitch makes true verticals
+    lean in proportion to their distance from the centre column, so fit lean(x) = k*(x - 0.5) + roll."""
+    v = [((x1 + x2) / 2 / img.shape[1] - .5, a, n) for x1, _, x2, _, a, n in uprights(img)]
     if len(v) < 4: return None
     x, y, wt = (np.array(c) for c in zip(*v))
     keep = np.ones(len(v), bool)
@@ -124,23 +130,29 @@ def keep_level(r, t):
     converging verticals, slanted screens, a car interior, a night scene with no true level)"""
     return None not in (r, t) and abs(t) >= 0.3 and abs(r - t) <= abs(r) - 0.3
 
+def key(name):  # as in photo.py: any capitals, either spelling of an umlaut
+    return unicodedata.normalize("NFC", name).lower()
+
 def propose(a):
-    rows = json.loads(subprocess.check_output(["exiftool", "-j", "-n", "-Orientation", "-Rating", "-HasCrop",
-                                               "-PerspectiveUpright", "-ext", "CR3", "-ext", "xmp", a.rawdir]))
-    stem = lambda d: os.path.splitext(os.path.basename(d["SourceFile"]))[0]
-    raw = {stem(d): d for d in rows if d["SourceFile"].lower().endswith(".cr3")}
-    xmp = {stem(d): d for d in rows if d["SourceFile"].lower().endswith(".xmp")}
+    kinds = a.kinds.split()
+    rows = json.loads(subprocess.run(["exiftool", "-j", "-n", "-Orientation", "-Rating", "-HasCrop",  # one broken file: exit code 1
+                                      "-Perspective*", *(x for k in (*kinds, "xmp") for x in ("-ext", k)), a.rawdir], stdout=subprocess.PIPE).stdout)
+    name = lambda d: os.path.splitext(os.path.basename(d["SourceFile"]))[0]
+    stem = lambda d: key(name(d))
+    kind = lambda d: os.path.splitext(d["SourceFile"])[1][1:].lower()
+    raw = {stem(d): d for d in sorted((d for d in rows if kind(d) != "xmp"), key=lambda d: -kinds.index(kind(d)))}  # of two with one name the first kind
+    xmp = {stem(d): d for d in rows if kind(d) == "xmp"}
     out = {}
-    for i in sorted(set(raw) & set(xmp)):
-        x = xmp[i]
+    for k in sorted(set(raw) & set(xmp)):
+        x, i = xmp[k], name(raw[k])
         if x.get("Rating", 0) < a.min_rating: continue
-        if str(x.get("HasCrop")).lower() in ("true", "1") or x.get("PerspectiveUpright", 0):
-            print(f"{i}: already cropped/straightened by hand - left alone", file=sys.stderr); continue
+        if framed(x): print(f"{i}: already cropped, straightened or transformed - left alone", file=sys.stderr); continue
+        if raw[k].get("Orientation", 1) not in (1, 3, 6, 8): print(f"{i}: a mirrored photo - left alone", file=sys.stderr); continue
         img = cv2.imread(os.path.join(a.previews, i + ".jpg"))
         if img is None: print(f"{i}: no preview - skipped", file=sys.stderr); continue
         H, W = img.shape[:2]
         crop, why = crop_for(detector(W, H)(img), W, H, a.min_keep)
-        out[i] = {"orient": raw[i].get("Orientation", 1), "crop": crop, "why": why}
+        out[i] = {"orient": raw[k].get("Orientation", 1), "crop": crop, "why": why}
         print(i)
     json.dump(out, open(a.out, "w"), indent=1)
 
@@ -149,8 +161,9 @@ def write(a):
     for i, p in json.load(open(a.proposals)).items():
         if not (p["crop"] or p.get("level", True)): continue  # left as shot
         tags = ["-XMP-crs:PerspectiveUpright=Level"] if p.get("level", True) else []
-        if p["crop"]:
-            (l, t), (r, b) = to_sensor(*p["crop"][:2], p["orient"]), to_sensor(*p["crop"][2:], p["orient"])
+        if (c := p["crop"]) and "level" in p:  # until `level` has run the whole frame is rendered: a tight crop shows too little to measure the turn
+            if p.get("level", True) and p.get("turn"): c = placed(c, p["turn"], p["shape"], True)
+            (l, t), (r, b) = to_sensor(*c[:2], p["orient"]), to_sensor(*c[2:], p["orient"])
             tags += ["-XMP-crs:HasCrop=True", "-XMP-crs:CropAngle=0"] + [f"-XMP-crs:{k}={v:.6f}" for k, v in (
                 ("CropLeft", min(l, r)), ("CropRight", max(l, r)), ("CropTop", min(t, b)), ("CropBottom", max(t, b)))]
         lines += ["-q", "-overwrite_original", *tags, os.path.join(a.xmpdir, i + ".xmp"), "-execute"]
@@ -164,10 +177,10 @@ def level(a):
         b, f = cv2.imread(os.path.join(a.before, i + ".jpg")), cv2.imread(os.path.join(a.after, i + ".jpg"))
         if b is None or f is None: sys.exit(f"{i}: missing before/after")
         r, t = roll(b), turned(b, f)
-        p["level"] = keep_level(r, t)
+        p["level"], p["turn"], p["shape"] = keep_level(r, t), t, b.shape[1] / b.shape[0]
+        if p["crop"]: redo.append(i)
         if p["level"]: continue
         p["why"] += f" - not straightened: as shot {'?' if r is None else f'{r:+.1f}'} deg, Level turned {'?' if t is None else f'{t:+.1f}'} deg"
-        if p["crop"]: redo.append(i)
     json.dump(props, open(a.proposals, "w"), indent=1)
     if redo: print("\n".join(redo))  # an empty line would read as one blank id
 
@@ -221,12 +234,16 @@ def selftest():
     assert to_sensor(0.2, 0.3, 8) == (0.7, 0.2) and to_sensor(0.2, 0.3, 6) == (0.3, 0.8)
     face = lambda cx, cy, s, nose=0.0, score=0.9: [cx - s / 2, cy - s / 2, s, s, cx - s / 4, cy - s / 8, cx + s / 4,
                                                    cy - s / 8, cx + nose * s / 2, cy + s / 8, 0, 0, 0, 0, score]
-    crop, _ = crop_for([face(680, 420, 120)], 1500, 1000, 0.8)  # eyes at y=405 (0.405 H), left of center
+    crop, _ = crop_for([face(680, 420, 120, nose=.5)], 1500, 1000, 0.8)  # looks right; eyes at y=405 (0.405 H), left of center
     s = crop[2] - crop[0]; eyes = (405 / 1000 - crop[1]) / s; subj = (680 / 1500 - crop[0]) / s
     assert abs(eyes - T) < 1e-3 and abs(subj - T) < 1e-3, (eyes, subj)
-    assert crop_for([face(680, 420, 120), face(1300, 500, 70, score=0.65)], 1500, 1000, 0.8)[0] == crop  # junk: no steer
+    assert crop_for([face(680, 420, 120, nose=.5), face(1300, 500, 70, score=0.65)], 1500, 1000, 0.8)[0] == crop  # junk: no steer
+    posed, why = crop_for([face(680, 420, 120)], 1500, 1000, 0.8)  # looks into the camera: stays where the photographer put them
+    assert why.endswith("upper third") and abs((680 / 1500 - posed[0]) / (posed[2] - posed[0]) - 680 / 1500) < 1e-3, (why, posed)
+    pair = lambda *nose: crop_for([face(x, 420, 120, nose=n) for x, n in zip((600, 740), nose)], 1500, 1000, 0.8)[1]
+    assert "subject" not in pair(0, .1) and "left third" in pair(0, .5), (pair(0, .1), pair(0, .5))  # a pair that poses; one that doesn't
     assert crop_for([face(750, 300, 120)], 1500, 1000, 0.8)[1].endswith("upper third")  # centered: x kept
-    assert crop_for([face(680, 420, 120), face(270, 500, 40, score=0.62)], 1500, 1000, 0.8)[1].startswith("crop would cut")  # profile: protected
+    assert crop_for([face(680, 420, 120, nose=.5), face(270, 500, 40, score=0.62)], 1500, 1000, 0.8)[1].startswith("crop would cut")  # profile: protected
     assert "subject" not in crop_for([face(x, 400, 80) for x in (600, 700, 800)], 1500, 1000, 0.8)[1]  # group: x kept
     assert crop_for([], 1500, 1000, 0.8)[0] is None
     rng, img = np.random.default_rng(1), np.full((1000, 1500, 3), 128, np.uint8)  # a scene of upright blocks
@@ -237,6 +254,12 @@ def selftest():
     r0, r1, t = roll(img), roll(tilted), turned(img, tilted)
     assert abs(r0) < 0.2 and abs(abs(t) - 2) < 0.2 and abs(r1 - (r0 - t)) < 0.3, (r0, r1, t)  # the sign keep_level relies on
     assert keep_level(r1, turned(tilted, img)) and not keep_level(r0, t)  # levelling the tilted copy helps; tilting the level one doesn't
+    c = [.1, .2, .8, .9]; near = lambda a, b: np.allclose(a, b, atol=1e-9)
+    assert near(placed(c, 0, 1.5, True), c) and near(placed([0, 0, 1, 1], 2, 1.5, True), [0, 0, 1, 1])
+    e = placed([0, .1, .8, .9], -2, 1.5, True); assert near(e[0], 0) and near(e[2] - e[0], e[3] - e[1]) and .81 < e[2] < .85, e  # at the frame's edge: same shape
+    M = cv2.getRotationMatrix2D((750, 500), 2, np.cos(np.radians(2)) + 1.5 * np.sin(np.radians(2)))  # 2 deg against the clock, frame filled
+    l, u, r, b = placed(c, -2, 1.5, True); x, y = M @ [(c[0] + c[2]) / 2 * 1500, (c[1] + c[3]) / 2 * 1000, 1]
+    assert near([(l + r) / 2, (u + b) / 2], [x / 1500, y / 1000]) and near((r - l) / .7, np.hypot(M[0, 0], M[0, 1])), (l, u, r, b)
     with tempfile.TemporaryDirectory() as d:  # nothing to re-render or write: no output, which photo.py would read as ids
         cli = lambda *c: subprocess.run([sys.executable, __file__, *c, "--proposals", f"{d}/p.json"],
                                         capture_output=True, text=True, check=True).stdout
@@ -253,6 +276,7 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["propose", "write", "level", "sheet", "selftest"])
     ap.add_argument("--previews"); ap.add_argument("--rawdir"); ap.add_argument("--proposals")
     ap.add_argument("--xmpdir"); ap.add_argument("--before"); ap.add_argument("--after"); ap.add_argument("--out")
+    ap.add_argument("--kinds", default="cr3", help="file types of the photos, the one a sidecar belongs to first")
     ap.add_argument("--min-rating", type=int, default=4)
     ap.add_argument("--min-keep", type=float, default=0.8, help="smallest crop allowed, as fraction of width/height")
     a = ap.parse_args()
