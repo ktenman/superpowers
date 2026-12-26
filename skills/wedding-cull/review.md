@@ -1,0 +1,93 @@
+# A finished gallery: check the edit, thin it out, score it
+
+Everything here only looks: nothing is dropped, re-rated or edited until the photographer has said yes to
+the list in step 5.
+
+| The question | Steps |
+|---|---|
+| is the edit good? what should we improve? | 1, 5 |
+| are the crops good? | 1 (`cut`, the four edges, `lens`, `level`), 5 |
+| what could we drop? | 2, 5 |
+| how good is it in %? | 2, 3 |
+| should there be more photos? what is missing? | 2, 4, 5 |
+| the last look before the gallery is handed over | 1 to 5 |
+
+JPGS is the folder with the finished JPGs, REVIEW a new folder beside it for sheets, cut-outs and notes.
+Six photos to a sheet, big enough to judge a face:
+
+`magick montage -define jpeg:size=1600x1600 -font /System/Library/Fonts/Supplemental/Arial.ttf -label '%t' "JPGS"/*.jpg -tile 3x2 -geometry 800x800+8+8 "REVIEW"/sheet-%02d.jpg`
+
+## 1. The edit, photo by photo
+
+`photo.py cuts RAWDIR JPGS` puts every JPG beside the camera's own JPEG of the whole frame, with the crop drawn
+into it, and prints how much of the frame each crop keeps, the tightest first (`photo.py decode` shows a frame
+larger). Give fresh subagents about 25 photos each: the JPGs, those pairs and those lines.
+Each returns this table with every field filled in: `clean`, or the fault and where it is. An empty field
+means nobody looked there: send it back.
+
+| Field | Look at |
+|---|---|
+| camera | the pair: light, colour, skin, sky; is it still a natural photo? |
+| cut | the pair: what does the frame show whole that the crop slices (a shoe, a hand, a balcony, a word)? is the person lost in empty wall, ground or sky? Posed people belong in the middle, candid ones on a third with room where they look. Give the crop you would make instead, as `recrop` takes it, or say that every other one is worse. The best is mostly between the tightest and the whole frame, in a shape the gallery already has, with no cut at a knee, ankle or hem and air under the shoes. Sliced by the frame itself: see whether the shot before or after has it whole, or ask for it |
+| lens | the focal length, and where the heads are in the *camera's* frame: a wide lens makes a head longer by √(1 + (d / f)²), f the focal length (times 1.6 on APS-C) and d the distance from the middle, in mm on a 36 × 24 mm frame. At the left or right edge of a landscape frame d is 18, half way there 9: at 24 mm that makes 25 % and 7 %, at 14 mm 63 % and 19 %. The same for hands, shoes and bodies at the side; the legs of somebody standing only get longer when the camera was tilted (uprights lean, the horizon is far from the middle). In the whole frame that passes for the view, in a crop the face is simply long. A fault from about 8 % on a face: `photo.py lens` takes it out (SKILL.md, Jobs). Run without CROP it writes nothing and prints whether the sidecar has the correction already. Faces that measured fine: write that, with the number |
+| faces | every face at 100%: focus, eyes, red ears, burnt skin |
+| left, right, top, bottom | four fields, each edge as a strip at 100%: half a person or thing, a cut hand, shoe or word, an empty corner |
+| behind | what stands behind heads and between people: posts, lamps, cables, signs, strangers |
+| marks | what the edit left: seams, smears, repeated texture, halos, a box of other light, a patch without grain, an edge sharper than the real ones beside it, the shadow or reflection of something that is gone; then spots on lens, skin and clothes |
+| level | horizon, and uprights measured with `finish.py tilt JPG OUT.jpg` (gallery.md, Tilt): the eye lets 2° pass; in haze compare the frame taken before or after |
+
+A new crop or view stays a draft (`photo.py recrop`, `photo.py lens`) until four fresh subagents have seen it beside the old one, equally
+large, sides swapped for two of them, without hearing which is which. With three votes it goes on the list: of 17
+drafts 13 did, and one lost 0 to 4.
+
+Look at every fault yourself at full size before it goes on the list. If photos were retouched, let one more
+subagent look for marks in them, mixed with as many untouched ones, without saying which are which.
+
+## 2. What could go
+
+Four fresh subagents, each on its own, each with all the sheets and other eyes: a photo editor, the family
+that pays for it, a portrait photographer, a photo lab's quality control. Tell them what the photographer
+asked for. Don't tell them who edited it, what you doubt, or what another one said. Each returns:
+
+- **drop**: number, reason, and the number of the photo that covers for it
+- **repeats**: groups of numbers that show the same thing
+- **mark**: one for the whole gallery, on the scale in step 3
+- **missing**: what the story lacks
+
+Then count, for each photo, how many of the four want it out:
+
+| Votes | What to do |
+|---|---|
+| 2 to 4 | it goes on the list |
+| 1 | look at it beside its neighbours; it goes on the list if you see the fault too |
+| 0 | it stays |
+
+If the shoot's other frames are at hand, look at the ones around each photo on the list: a better one of
+the same moment is a swap, and a swap beats a drop. The only photo of a person, a pair or a place stays, as
+a close call.
+
+## 3. The score
+
+The score is the mean of the four marks. The scale, given to every reviewer: 95 a famous photographer's
+book, 88 top professional, 80 solid professional, 70 good hobby, 60 holiday snapshots. Report it with the
+lowest and the highest mark and what holds it down, as the opinion of four reviewers.
+
+How much better a new version is, only four new reviewers can say: they mark both galleries without knowing
+which is which, two of them see the old one first, two the new one.
+
+## 4. What was left out
+
+Choosing goes scene by scene and passes over the quiet frames. Two fresh subagents look through sheets of
+all frames of the shoot, with the chosen ones framed, for what the gallery lacks: unposed moments, hands,
+details, rooms, everybody together. Copy the CR3 and sidecar of what they find into a new folder in REVIEW,
+rate the copies 4 (`exiftool -overwrite_original -XMP:Rating=4 "FOLDER"/*.xmp`), run `preset` and `export` on
+that folder, check the JPGs as in step 1, and show them to the four from step 2, mixed with photos that are in
+already: each says for every photo whether it belongs in. Two votes and it goes on the list.
+
+## 5. One list
+
+One message, one yes: the score, if asked for; what goes (number, reason, what covers for it); what is swapped; what gets
+improved; what could come in; the close calls. A sheet for each group.
+
+Without a tool for subagents, do the four looks yourself, one after the other from the first photo,
+each written down before the next, and say in the answer that the score is your own.
