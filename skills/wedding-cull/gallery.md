@@ -2,8 +2,8 @@
 
 From a shoot's rated photos to a small set of finished JPGs: no repeats, nobody missing, level, cleanly
 cropped, skin and colours that belong together. It starts from sidecars that already hold the approved
-look, lens correction and crops (SKILL.md), and doesn't write to them: this workflow's edits go into a
-PSD (the colours as layers, turn and crop for good) and the JPG saved from it.
+look, lens correction and crops (SKILL.md), and doesn't write to them, except with `lens --write` (step 5):
+this workflow's edits go into a PSD (the colours as layers, turn and crop for good) and the JPG saved from it.
 
 Needs Photoshop and the MCP server `@alisaitteke/photoshop-mcp` (tested with 1.7.38; tools
 `mcp__photoshop__photoshop_*`; it sends usage statistics unless its `env` has `ANALYTICS_DISABLED=1`).
@@ -108,10 +108,11 @@ EDIT is `WORK/gallery/edits/<id>`.
 - Number the JPGs in the order taken, `NNN_<id>.jpg`, then make a sheet:
   `magick montage -define jpeg:size=840x840 -font /System/Library/Fonts/Supplemental/Arial.ttf -label '%t' "OUT"/jpg/*.jpg -tile 6x -geometry 420x420+6+6 "WORK"/gallery/sheet.jpg`
   (two cameras: line up their clocks first, pipeline.md rule 2).
-- Have a fresh subagent look at the sheet and the JPGs for repeats, someone missing, a cut hand, shoe,
-  cake or lettering, and any photo darker, warmer or more crooked than its neighbours in the same light.
-  Confirm each point yourself at full size before you act on it. The photographer's rating outranks a
-  reviewer's taste.
+- Check the edit and look for photos to drop as in `review.md`, steps 1 and 2, with the photos also
+  compared with their neighbours in the same light: none darker, warmer or more crooked. The
+  photographer's rating outranks a reviewer's taste. Another crop or turn means step 4 again with other
+  numbers: `recrop` and `lens` render the RAW with its sidecar, without the PSD's layers. If only `lens`
+  can help, write it once the photographer agrees, then start that photo again from its new render.
 - After a redo or a drop, replace or remove the numbered JPG, close the gaps in the numbers and make the
   sheet again.
 
@@ -120,7 +121,8 @@ EDIT is `WORK/gallery/edits/<id>`.
 - Both print nothing if the originals are untouched:
   `for f in "WORK"/gallery/xmp/*.xmp; do cmp "$f" "RAWDIR/$(basename "$f")"; done` and
   `(cd "RAWDIR" && stat -f '%N %z %m' *.[Cc][Rr]3) | diff - "WORK"/gallery/raws.txt`.
-  A difference can be the photographer's own change since step 1: name the files, restore nothing unasked.
+  A sidecar that `lens --write` changed in step 5 differs on purpose. Any other difference can be the
+  photographer's own change since step 1: name the files, restore nothing unasked.
 - Show the sheet and tell the photographer: the folder and the count; the size (JPGs sRGB, at most 5088 px
   on the long edge, PSDs full size); the photos left out, each with its reason; the close calls; faces to
   check at 100%; blemishes you saw and left alone; that turn, crop and colour are in the PSDs and JPGs,
