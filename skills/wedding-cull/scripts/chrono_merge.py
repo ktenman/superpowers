@@ -17,7 +17,10 @@ scene, tier, edit direction, RAW path — use it to batch-rename the edited
 exports. If frame entries carry tier/edit_actions/edit_note/check100 (see
 build_pool.py) those are used directly and an EDITS.md digest is written.
 """
-import argparse, csv, datetime, json, os, shutil
+import argparse, csv, datetime, json, os, shutil, sys
+from pathlib import Path
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from photo import key, photos
 
 
 def main():
@@ -32,9 +35,9 @@ def main():
     ap.add_argument("--offset", action="append", default=[],
                     help="PREFIX=SECONDS added to matching ids' epochs; repeatable")
     ap.add_argument("--rawdir", required=True)
-    ap.add_argument("--raw-ext", default=".CR3")
     a = ap.parse_args()
 
+    raws = photos(Path(a.rawdir))
     offs = [(p, float(s)) for p, s in (o.split("=", 1) for o in a.offset)]
     M = {m["id"]: m for m in json.load(open(a.metrics))}
     frames = json.load(open(a.frames))
@@ -91,7 +94,7 @@ def main():
                 "scene": f.get("scene", ""), "tier": tr,
                 "edit_actions": f.get("edit_actions", ""), "edit_note": f.get("edit_note", ""),
                 "check100": f.get("check100", ""),
-                "raw_path": os.path.join(a.rawdir, i + a.raw_ext),
+                "raw_path": raws.get(key(i), ""),
             })
             mark = " [bench]" if tr == "bench" else ""
             line = f"- **{new[:-4]}**{mark} ({i} · {f.get('scene','')}) — {f.get('edit_actions') or 'clean'}: {f.get('edit_note','')}"

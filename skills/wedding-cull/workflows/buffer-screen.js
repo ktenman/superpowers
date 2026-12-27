@@ -7,6 +7,7 @@ export const meta = {
   ],
 }
 
+// A batch, about 12 frames, written by you from metrics.json: [{id, preview: absolute path, tier: 5 (held back) or 4 (not screened yet), scene: "unknown" for a 4}]
 // args: {wedding, batches: [batch paths], delivery: {scene: delivered count}, bench: final buffer size,
 //        shortlist: how many to verify first (verify downgrades ~30%, so ~1.4x bench); while the bench
 //        is still short, up to as many more of the next-best are verified}

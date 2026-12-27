@@ -18,7 +18,8 @@ os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cv2, numpy as np
-from autocrop import detector, key, subject
+from autocrop import SMALL, detector, grid, part, saved, subject
+from photo import key
 
 OUTSIDE = .03  # of the frame: matching noise, and the lens still bends a RAW that macOS developed. More was added in retouching
 
@@ -43,7 +44,7 @@ def find(frame, done):
 
 def crop(corners, w, h):
     """-> LEFT,TOP,RIGHT,BOTTOM, 0-1, in the frame turned clockwise about its middle; that turn in degrees; the share of the
-    frame; why recrop can't make it, if so."""
+    frame; whether it goes past the frame. No box for a view that isn't a plain crop."""
     angle = lambda q: -np.arctan2(*(q[1] - q[0] + q[2] - q[3])[::-1])  # the crop lies in the frame turned the other way
     corners = np.roll(corners, -round(angle(corners) / (np.pi / 2)), 0)  # a finished photo that was turned by a quarter
     turn = angle(corners)
@@ -52,15 +53,14 @@ def crop(corners, w, h):
     l, t, r, b = box
     bent = np.abs((q - [(l, t), (r, t), (r, b), (l, b)]) * (w, h)).max() / np.ptp(q * (w, h), 0).max()  # plain crops: under 0.1%
     at = corners / (w, h)
-    note = "a recalculated view (`lens`), not a plain crop" if bent > .01 else "past the frame: added in retouching" if at.min() < -OUTSIDE or at.max() > 1 + OUTSIDE else ""
-    return box, np.degrees(turn), cv2.contourArea(np.float32(corners)) / w / h, note
+    return None if bent > .01 else box, np.degrees(turn), cv2.contourArea(np.float32(corners)) / w / h, bool(at.min() < -OUTSIDE or at.max() > 1 + OUTSIDE)
 
 def text(box):
     return ",".join(f"{v if v < -OUTSIDE or v > 1 + OUTSIDE else max(0, min(1, v)):.3f}" for v in box)
 
 def stands(faces, W, H):
     main, eyes = subject(faces, H)
-    if not main or max(f[3] for f in main) < .04 * H: return "no face", False, "no face"
+    if not main or max(f[3] for f in main) < SMALL * H: return "no face", False, "no face"
     x = (min(f[0] for f in main) + max(f[0] + f[2] for f in main)) / 2 / W
     where = next((name for name, at in (("middle", 1 / 2), ("third", 1 / 3), ("third", 2 / 3)) if abs(x - at) < .07), "elsewhere")
     return where, abs(eyes - 1 / 3) < .07, f"faces at {x:.2f},{eyes:.2f}"
@@ -75,9 +75,7 @@ def light(frame, done, corners, face):
     h, w = done.shape[:2]
     M = cv2.getPerspectiveTransform(np.float32([(0, 0), (w, 0), (w, h), (0, h)]), np.float32(corners))
     shot, now = (cv2.cvtColor(np.float32(m) / 255, cv2.COLOR_BGR2Lab) for m in (cv2.warpPerspective(frame, M, (w, h), flags=cv2.WARP_INVERSE_MAP), done))
-    x, y, fw, fh = face[:4]
-    area = lambda l, t, r, b: np.s_[max(0, int(y + t * fh)):int(y + b * fh), max(0, int(x + l * fw)):int(x + r * fw)]
-    head, body = area(.2, .3, .8, .85), area(-2, 1.08, 3, 6)
+    head, body = part(face, .2, .3, .8, .85), part(face, -2, 1.08, 3, 6)
     hue, strong = (lambda m: np.arctan2(m[..., 2], m[..., 1])), (lambda m: np.hypot(m[..., 1], m[..., 2]))
     like = strong(now[body]) / np.median(strong(now[head]))
     skin = (np.abs(hue(now[body]) - np.median(hue(now[head]))) < .25) & (like > .55) & (like < 1.6) & (now[body][..., 0] > 12)
@@ -103,17 +101,14 @@ def pair(jpg, preview, out):
     found = detector(w, h)(done)
     where, high, faces = stands(found, w, h)
     if where != "no face": faces += lit([light(frame, done, box, f) for f in subject(found, h)[0]])
-    lines = done.copy()
-    for k in 1, 2:
-        cv2.line(lines, (w * k // 3, 0), (w * k // 3, h), (255, 255, 255), 2); cv2.line(lines, (0, h * k // 3), (w, h * k // 3), (255, 255, 255), 2)
-    done = cv2.addWeighted(done, .45, lines, .55, 0)
+    done = cv2.addWeighted(done, .45, grid(done.copy(), width=2), .55, 0)
     line = box.mean(0) + (box - box.mean(0)) * (1 + 10 / np.ptp(box, 0).min())  # beside the crop's edge, not on it
     for color, width in ((0, 0, 0), 9), ((0, 230, 255), 5):
         cv2.polylines(frame, [np.int32(line.round())], True, color, width, cv2.LINE_AA)
     tall = lambda img: cv2.resize(img, None, fx=1000 / img.shape[0], fy=1000 / img.shape[0], interpolation=cv2.INTER_AREA)
-    cv2.imwrite(str(out / jpg.name), np.hstack([tall(frame), np.full((1000, 14, 3), 255, np.uint8), tall(done)]), [cv2.IMWRITE_JPEG_QUALITY, 90])
-    b, turn, share, note = crop(box, *frame.shape[1::-1])
-    cut = note if "view" in note else f"{text(b)} turn {turn:+.1f}" + f" ({note})" * bool(note)
+    saved(out / jpg.name, np.hstack([tall(frame), np.full((1000, 14, 3), 255, np.uint8), tall(done)]), 90)
+    b, turn, share, past = crop(box, *frame.shape[1::-1])
+    cut = f"{text(b)} turn {turn:+.1f}" + " (past the frame: added in retouching)" * past if b else "a recalculated view (`lens`), not a plain crop"
     return share, f"{jpg.name}: {share:.0%} of the frame, {cut}; {faces}", (where, high)
 
 def main(previews, jpgs, out):
@@ -137,16 +132,16 @@ def selftest():
     want = (np.float32([(0, 0), (w * s, 0), (w * s, h * s), (0, h * s)]) - M[:, 2]) @ np.linalg.inv(M[:, :2]).T
     got = find(frame, cv2.convertScaleAbs(cv2.warpAffine(frame, M, (round(w * s), round(h * s))), alpha=.8, beta=30))
     assert np.abs(got - want).max() < 3, (got, want)
-    box, turn, share, note = crop(got, 1600, 1067)  # as recrop takes it: a box in the frame turned clockwise about its middle
+    box, turn, share, past = crop(got, 1600, 1067)  # as recrop takes it: a box in the frame turned clockwise about its middle
     assert np.abs(np.subtract(box, (.232, .198, .794, .760))).max() < .004 and abs(turn - 2) < .1 and abs(share - .316) < .003, (box, turn, share)
     assert find(frame, cv2.resize(rng.integers(0, 255, (60, 90, 3), np.uint8), (900, 600), interpolation=cv2.INTER_CUBIC)) is None
     for k in range(1, 4):  # a finished photo that was turned to its side or upside down: the same box, the same small turn
         assert np.abs(np.subtract(crop(np.roll(got, k, 0), 1600, 1067)[0], box)).max() < .001 and abs(crop(np.roll(got, k, 0), 1600, 1067)[1] - turn) < .01, k
     assert not real(got[::-1], frame) and not real(np.float32([(5, 5), (6, 5), (6, 6), (5, 6)]), frame) and real(got, frame)  # mirrored; a point
-    assert note == "" and "past the frame" in crop(got + (0, 300), 1600, 1067)[3]
-    assert "recalculated" in crop(got + np.float32([(30, 0), (-30, 0), (0, 0), (0, 0)]), 1600, 1067)[3]  # narrower at the top
+    assert not past and crop(got + (0, 300), 1600, 1067)[3]
+    assert crop(got + np.float32([(30, 0), (-30, 0), (0, 0), (0, 0)]), 1600, 1067)[0] is None  # narrower at the top
     assert text((-.004, .1, 1.02, 1.04)) == "0.000,0.100,1.000,1.040"  # measuring noise is cut off, what was added in retouching isn't
-    assert crop(np.float32([(-42, -14), (1594, -14), (1594, 1067), (-42, 1067)]), 1600, 1067)[3] == ""  # a RAW macOS developed: the lens bends its edges
+    assert not crop(np.float32([(-42, -14), (1594, -14), (1594, 1067), (-42, 1067)]), 1600, 1067)[3]  # a RAW macOS developed: the lens bends its edges
     face = lambda x, s=120, score=.9: [x - s / 2, 340, s, s, x - s / 4, 385, x + s / 4, 385, x, 415, 0, 0, 0, 0, score]
     for xs, want in ((500,), "third"), ((1010,), "third"), ((760,), "middle"), ((620,), "elsewhere"), ((420, 560), "third"), ((), "no face"):
         assert stands([face(x) for x in xs], 1500, 1000)[0] == want, (xs, stands([face(x) for x in xs], 1500, 1000))

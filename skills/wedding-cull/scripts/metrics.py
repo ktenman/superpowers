@@ -11,9 +11,11 @@ Every value here is COMPUTED from the preview/EXIF/XMP -- no aesthetic scores, n
 Sharpness = Laplacian variance (relative flag for 100% check, NOT a verdict).
 Exposure clip is measured on the 8-bit preview -> UNDER-states real RAW headroom; treat as a flag.
 """
-import os, glob, json, csv, argparse
+import os, glob, json, csv, argparse, sys
 from datetime import datetime
 import numpy as np, cv2
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from photo import KINDS, key
 
 ap=argparse.ArgumentParser(description="Phase 1 measurement -> metrics.csv + metrics.json")
 ap.add_argument("--workdir",required=True,help="dir containing exif.json, faces.json, previews/; metrics.csv/json written here")
@@ -42,16 +44,17 @@ def epoch_of(dt, subsec):
 
 def main():
     exif={}; xmp={}
-    for e in json.load(open(f"{W}/exif.json")):  # exiftool -j RAWDIR: the RAWs, and the sidecars with the ratings
+    rank=lambda e: KINDS.index(k) if (k:=os.path.splitext(e["SourceFile"])[1].lower()) in KINDS else len(KINDS)
+    for e in sorted(json.load(open(f"{W}/exif.json")),key=rank,reverse=True):  # exiftool -j RAWDIR: the RAWs, and the sidecars with the ratings; of two photos with one name the first kind counts
         idn,ext=os.path.splitext(os.path.basename(e["SourceFile"]))
-        (xmp if ext.lower()==".xmp" else exif)[idn]=e
+        (xmp if ext.lower()==".xmp" else exif)[key(idn)]=e
     faces=json.load(open(f"{W}/faces.json")) if os.path.exists(f"{W}/faces.json") else {}
 
     rows=[]
     files=sorted(glob.glob(f"{PREV}/*.jpg"))
     for k,f in enumerate(files):
         idn=os.path.splitext(os.path.basename(f))[0]
-        e=exif.get(idn,{})
+        e=exif.get(key(idn),{})
         img=cv2.imread(f)
         if img is None: continue
         gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
@@ -70,7 +73,7 @@ def main():
             crop=gray[y:y+hh,x:x+ww]
             if crop.size>0: sharp_face=float(cv2.Laplacian(crop,cv2.CV_64F).var())
             face_area=ff[0]["area_frac"]
-        xm=xmp.get(idn,{})
+        xm=xmp.get(key(idn),{})
         ori=e.get("Orientation",""); portrait="Rotate" in str(ori)
         foc=e.get("FocalLength","");
         try: foc=float(str(foc).replace("mm","").strip())

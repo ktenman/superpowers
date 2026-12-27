@@ -7,6 +7,7 @@ export const meta = {
 }
 
 // args: {wedding: 'couple, place, date', batches: [scene-grouped batch paths]}
+// A batch, about 12 delivered frames of one scene, written by you: [{id, scene, reason, crop_hint, grade_hint, preview: absolute path}], the first three notes from the screen
 
 const RANK_SCHEMA = {
   type: 'object',

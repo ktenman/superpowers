@@ -13,9 +13,12 @@ the list in step 5.
 | the last look before the gallery is handed over | 1 to 5 |
 
 JPGS is the folder with the finished JPGs, REVIEW a new folder beside it for sheets, cut-outs and notes.
-Six photos to a sheet, big enough to judge a face:
+Six photos to a sheet, big enough to judge a face; each sheet is named after its first photo:
 
-`magick montage -define jpeg:size=1600x1600 -font /System/Library/Fonts/Supplemental/Arial.ttf -label '%t' "JPGS"/*.jpg -tile 3x2 -geometry 800x800+8+8 "REVIEW"/sheet-%02d.jpg`
+```
+mkdir -p "REVIEW"
+printf '%s\0' "JPGS"/*.jpg | xargs -0 -n 6 -P 4 sh -c 'magick montage -define jpeg:size=1600x1600 -font /System/Library/Fonts/Supplemental/Arial.ttf -label %t "$@" -tile 3x2 -geometry 800x800+8+8 "$0/sheet-$(basename "$1")"' "REVIEW"
+```
 
 ## 1. The edit, photo by photo
 
@@ -36,8 +39,8 @@ means nobody looked there: send it back.
 | camera | the pair: light, colour, skin, sky; is it still a natural photo? |
 | cut | the pair: what does the frame show whole that the crop slices (a shoe, a hand, a balcony, a word)? is the person lost in empty wall, ground or sky? Better crops come from the separate look in crops.md. Sliced by the frame itself: see whether the shot before or after has it whole, or ask for it |
 | thirds | every photo, also one without people: what is the main thing, and does it stand on one of the white lines or where they cross (eyes, a bird, a flower, a tower, the horizon)? Candid people, animals, flowers and buildings belong there, with room where they look or go. People who pose belong in the middle, unless a view beside them is worth half the picture. If the main thing is on no line, say where it stands and what makes that right |
-| light | the pair, each person: are face, neck, chest and hands in the same light? A face lifted alone looks pasted on, as if a lamp hung over it: bright, while neck and hands stayed dark. `cuts` names the photos to look at for that ("lit alone?", about one in six); it is a fault when you see the lamp, above all when the whole person was equally dark in the camera's frame. A face in the shade of a cap may come up to a body in the sun, no further |
-| lens | the focal length, and where the heads are in the *camera's* frame: a wide lens makes a head longer by √(1 + (d / f)²), f the focal length (times 1.6 on APS-C) and d the distance from the middle, in mm on a 36 × 24 mm frame. At the left or right edge of a landscape frame d is 18, half way there 9: at 24 mm that makes 25 % and 7 %, at 14 mm 63 % and 19 %. The same for hands, shoes and bodies at the side; the legs of somebody standing only get longer when the camera was tilted (uprights lean, the horizon is far from the middle). In the whole frame that passes for the view, in a crop the face is simply long. A fault from about 8 % on a face: `photo.py lens` takes it out (SKILL.md, Jobs). Run without CROP it writes nothing and prints whether the sidecar has the correction already. Faces that measured fine: write that, with the number |
+| light | the pair, each person: are face, neck, chest and hands in the same light? A face lifted alone looks pasted on, as if a lamp hung over it: bright, while neck and hands stayed dark. `cuts` names the photos to look at for that ("lit alone?", about one in six); it is a fault when you see the lamp, above all when the whole person was equally dark in the camera's frame. A face in the shade of a cap may come up to a body in the sun, no further. The way back, once the photographer agrees: a face lit alone was lit by a mask in Lightroom (lower it there, export from there) or in the retouching (take it out of the PSD); is the whole person too bright, lower Exposure2012 in the sidecar and render again, or `--ev` in the PSD workflow |
+| lens | the focal length, and where the heads are in the *camera's* frame: a wide lens makes a head longer by √(1 + (d / f)²), f the focal length as on a 35 mm camera and d the distance from the middle, in mm on a 36 × 24 mm frame. At the left or right edge of a landscape frame d is 18, half way there 9: at 24 mm that makes 25 % and 7 %, at 14 mm 63 % and 19 %. The same for hands, shoes and bodies at the side; the legs of somebody standing only get longer when the camera was tilted (uprights lean, the horizon is far from the middle). In the whole frame that passes for the view, in a crop the face is simply long. A fault from about 8 % on a face: `photo.py lens` takes it out (SKILL.md, Jobs). Run without CROP it writes nothing and prints how much, and whether the sidecar has the correction already. Faces that measured fine: write that, with the number |
 | faces | every face at 100%: focus, eyes, red ears, burnt skin |
 | left, right, top, bottom | four fields, each edge as a strip at 100%: half a person or thing, a cut hand, shoe or word, an empty corner |
 | behind | what stands behind heads and between people: posts, lamps, cables, signs, strangers |
@@ -47,7 +50,7 @@ means nobody looked there: send it back.
 Then other subagents crop the whole frames anew (crops.md, "In a finished gallery"). A new crop or view stays a draft
 (`photo.py recrop`, `photo.py lens`) until four fresh subagents (effort `high`, see crops.md) have seen it beside the
 old one, equally large, sides swapped for two of them, without hearing which is which. With three votes it goes on the
-list: of 17 drafts 13 did, and one lost 0 to 4. Both jobs need the photo's sidecar, with the look the gallery has.
+list. Both jobs need the photo's sidecar, with the look the gallery has.
 Without it, or without that look in it, cut the old and the new crop out of the camera's frame (`asshot/<ID>.jpg` in the
 work folder), so that nothing but the crop differs.
 

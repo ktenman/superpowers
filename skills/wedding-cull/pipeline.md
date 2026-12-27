@@ -11,7 +11,8 @@ The vision passes are `workflows/*.js` scripts for the Workflow tool (`scriptPat
 They fan out one agent per ~12-frame batch (screening 515 frames took 43 agents), so tell the
 user the scale and get a go-ahead first. The Workflow tool also needs their explicit opt-in to
 multi-agent orchestration (e.g. "use a workflow"); without it, dispatch the script's prompt per
-batch with the Agent tool. Each script's header comment gives its `args` shape;
+batch with the Agent tool. Each script's header comment gives its `args` and what the files in
+`batches` hold: `mkbatches.py` writes those of curate-screen.js, the others you write.
 `wedding` is one line of context for the vision agents (couple, place, date, camera bodies and
 their file prefixes).
 
@@ -37,8 +38,8 @@ their file prefixes).
 
 ## Steps
 
-Phases: ORIENT (read contract, inventory files, map ratings) → MEASURE (1–4) → CURATE (5–6) →
-VALIDATE (7–8) → EXTEND (9–10) → OUTPUT (11–12).
+Phases: ORIENT (read contract, inventory files, map ratings) → MEASURE (1–4) → CURATE (5–7) →
+VALIDATE (8) → EXTEND (9–10) → OUTPUT (11–12).
 **Pause for user approval before OUTPUT: it writes sidecars and folders.**
 
 1. `uv run photo.py previews RAWDIR`: oriented 1600px preview JPEGs in WORKDIR/previews; prints WORKDIR.
@@ -48,19 +49,24 @@ VALIDATE (7–8) → EXTEND (9–10) → OUTPUT (11–12).
    clip, dHash near-dupe clusters, time runs, ratings from the sidecars in exif.json).
 5. `uv run scripts/mkbatches.py --metrics WORKDIR/metrics.json --previews WORKDIR/previews
    --outdir WORKDIR/batches --paths-out WORKDIR/batch_paths.json`: scene/time-coherent batch
-   manifests (~12 frames); the workflows' `batches` arg is the list in batch_paths.json.
+   manifests (~12 frames) of the frames the culling app gave 5★, and only those: count them first.
+   None means nobody has culled yet: ask for a first selection in the culling app or Lightroom.
+   The list in batch_paths.json is curate-screen.js's `batches`.
 6. **Vision screen**: `workflows/curate-screen.js`, one Sonnet agent per batch views every
    preview and returns keep/maybe/drop + scene + reason + crop/grade direction + flag100.
    Aim ~25–50% over the delivery ceiling as candidates.
-7. **Verify flagged**: decode suspects at 2560px (`uv run photo.py decode RAWDIR ID...` →
-   WORKDIR/verify), then `workflows/verify-flagged.js`: per-frame agent returns
-   eyes/focus/verdict (pass/hold/fail). *hold* = no visible defect but unprovable (profile
-   face, sunglasses) → KEEP. *fail* = real defect → demote + scene-matched swap from
-   alternates; visually verify every swap-in.
-8. **Finalize**: `workflows/finalize.js` locks the delivery at the contract ceiling (step 10
+7. **Finalize**: `workflows/finalize.js` locks the delivery at the contract ceiling (step 10
    splits it at the floor into must-have and good-to-have), coverage map
    vs mandatory buckets, portfolio ≤ cap (balanced across the day, mix of orientations),
-   preview set. Portfolio picks must all be verify-pass.
+   preview set.
+8. **Verify flagged**: decode at 2560px (`uv run photo.py decode RAWDIR ID...` →
+   WORKDIR/verify) what finalize returns in `verify_full_res` and `portfolio_noms` and the
+   delivered frames that the screen gave a `flag100`, then `workflows/verify-flagged.js`:
+   per-frame agent returns eyes/focus/verdict (pass/hold/fail). *hold* = no visible defect but
+   unprovable (profile face, sunglasses) → KEEP. *fail* = real defect → demote + scene-matched
+   swap from finalize's `alternates`; visually verify every swap-in. Portfolio picks must all be
+   verify-pass. Write the locked list, `{"delivered": [{"id", "scene", "flag100"}, ...]}`: step 10
+   reads it with `--frames-key delivered`, build_pool.py as it is.
 9. **Backup bench**: `workflows/buffer-screen.js` on held-back 5★ + un-screened 4★: screen
    (A/B/C) → scene-balanced shortlist → independent skeptic verify. Expect ~30% downgrades, so
    shortlist ~1.4× the bench; while the bench is still short it verifies the next-best screened
@@ -86,7 +92,7 @@ VALIDATE (7–8) → EXTEND (9–10) → OUTPUT (11–12).
     (delivery + bench, per-image edit direction columns + EDITS.md):
     `uv run scripts/build_pool.py` → pool json → chrono_merge on it. Sequence names shift on
     every rebuild: the manifest is the id map, and user deletions from these folders are
-    permanent rejects (dropped_user).
+    permanent rejects (`"dropped_user": [{"id"}]` in the locked list, out of `delivered`).
 12. **XMP write-back**: first apply the photographer's deletions from step 11's folders (the same
     diff), or rejected frames get tagged. Then one Lightroom keyword per list, with photo.py's backup
     and rating guard: `uv run photo.py keyword RAWDIR TIERS.json tier1_must_have cull/must_have`, the

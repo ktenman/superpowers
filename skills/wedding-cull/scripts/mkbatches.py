@@ -15,6 +15,7 @@ a=ap.parse_args()
 R=json.load(open(a.metrics))
 PREV=a.previews
 pool=[r for r in R if r["as_rating"]==5]
+if not pool: raise SystemExit("no frames rated 5 in metrics.json: this cull starts from the culling app's 5-star frames")
 pool.sort(key=lambda r:r["epoch"])
 def hms(e): return datetime.fromtimestamp(e).strftime("%H:%M:%S")
 def frame(r):
