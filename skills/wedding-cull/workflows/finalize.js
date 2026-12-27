@@ -5,6 +5,8 @@ export const meta = {
 }
 
 // args: {wedding: 'couple, place, date, cameras', batches: [per-scene manifest paths]}
+// A manifest, one per scene, written by you: {scene, target, n_keeps, frames: [...]}. target = its share of the contract's ceiling; frames = the
+// entries that the scene's keeps have in mkbatches.py's files, each with the screen's reason, crop, grade and flag100 as p2_reason, p2_crop, p2_grade, p2_flag
 
 const SCHEMA = {
   type: "object",
@@ -30,7 +32,7 @@ function prompt(path) {
   return `You are the lead editor locking the FINAL delivery cut for ONE scene of a wedding gallery (${args.wedding}). These frames were already marked KEEP in a first-pass cull of the 5-star pool. Your job is the decisive editorial lock.
 
 STEP 1 - Read the manifest: ${path}
-It has: scene, target (exactly how many to DELIVER), n_keeps, and frames[] each with an image "path" plus measured metadata (t, burst, burst_size, sharp, soft, eyes_flag, blink, hi_clip, faces, lens, focal, ap) and the first-pass notes (p2_reason, p2_crop, p2_grade, p2_flag).
+It has: scene, target (exactly how many to DELIVER), n_keeps, and frames[] each with an image "path" plus measured metadata (t, burst, bn, sharp, soft, eyes_closed_flag, blink, hi_clip_pct, faces, lens, focal, ap) and the first-pass notes (p2_reason, p2_crop, p2_grade, p2_flag).
 
 STEP 2 - Actually OPEN every frame (use Read on each "path").
 

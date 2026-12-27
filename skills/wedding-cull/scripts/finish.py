@@ -26,11 +26,13 @@ What the layers do, measured in Photoshop 2027 on 16-bit charts:
                 slider at -20 or -35 turns orange skin pink and red light magenta.
 """
 import argparse, contextlib, io, json, os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 import cv2, numpy as np
-from autocrop import detector, subject, uprights
+from autocrop import detector, grid, part, saved, subject, uprights
+from photo import JPG as SAVED
 
-LONG, JPG = 1600, 5088  # long edge in px: measured at, saved at
+LONG, (JPG, QUALITY) = 1600, SAVED  # long edge in px: measured at, saved at; JPEG quality
 WHITES = (1, 3)         # a*, b* for whites under flash: a trace of warmth, as in the edit the photographer approved
 XYZ = np.array([[.4124564, .3575761, .1804375], [.2126729, .7151522, .0721750], [.0193339, .1191920, .9503041]])  # from linear sRGB
 GREY = np.array([.283, .720, -.003])  # what Saturation -100 leaves, on x^2.2
@@ -130,18 +132,18 @@ def solve(rgb, skin, white, kind, target, wb=True, ev=None, skin_fade=None):
     elif L and flash and L < target[0] - 7: layers.append(lift(rgb, skin, target[0] - 4))
     elif L and not flash and L < target[0]: layers.append(lift(rgb, skin, (L + target[0]) / 2))
     if skin_fade is None and C and not flash:
-        px = simulate(rgb[skin], [l for l in layers if l["name"] == "Brightness"])
+        px = simulate(rgb[skin], layers)
         skin_fade = min(range(81), key=lambda k: abs(skin_LC(simulate(px, [fade(k)]))[1] - (C + target[1]) / 2))
     return layers + ([fade(skin_fade)] if skin_fade else [])
 
-def fit_inside(crop, W, H, deg, margin=.002):
+def fit_inside(crop, W, H, deg):
     """crop shrunk about its centre, shape kept, until its corners are clear of the empty ones a turn by deg leaves."""
     c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
     cx, cy, hw, hh = (crop[0] + crop[2]) / 2, (crop[1] + crop[3]) / 2, (crop[2] - crop[0]) / 2, (crop[3] - crop[1]) / 2
     def clear(k):
         for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
             x, y = (cx + k * i * hw - .5) * W, (cy + k * j * hh - .5) * H
-            if max(abs(c * x + s * y) / W, abs(c * y - s * x) / H) > .5 - margin: return False
+            if max(abs(c * x + s * y) / W, abs(c * y - s * x) / H) > .498: return False
         return True
     k = 1.
     while deg and not clear(k): k -= .001
@@ -163,10 +165,8 @@ def skin_mask(img):
     """Cheeks and nose of the main faces, and every face with its hair (to keep out of the whites)."""
     h, w = img.shape[:2]
     faces, skin, head = detector(w, h)(img), np.zeros((h, w), bool), np.zeros((h, w), bool)
-    for x, y, fw, fh in (f[:4] for f in faces):
-        head[max(int(y - .4 * fh), 0):int(y + 1.5 * fh), max(int(x - .4 * fw), 0):int(x + 1.4 * fw)] = True
-    for x, y, fw, fh in (f[:4] for f in subject(faces, h)[0]):
-        skin[max(int(y + .45 * fh), 0):int(y + .75 * fh), max(int(x + .25 * fw), 0):int(x + .75 * fw)] = True
+    for f in faces: head[part(f, -.4, -.4, 1.4, 1.5)] = True
+    for f in subject(faces, h)[0]: skin[part(f, .25, .45, .75, .75)] = True
     return skin, head
 
 def text(img, s, x, y):
@@ -174,7 +174,7 @@ def text(img, s, x, y):
         cv2.putText(img, s, (int(min(x, img.shape[1] - 80)), int(max(y, 26))), cv2.FONT_HERSHEY_SIMPLEX, .8, c, t, cv2.LINE_AA)
 
 def write(path, img):
-    if not cv2.imwrite(path, img, [cv2.IMWRITE_JPEG_QUALITY, 95]): sys.exit(f"could not write {path}")
+    saved(path, img, 95)
     print(path)
 
 def tilt(a):
@@ -186,13 +186,12 @@ def tilt(a):
     write(a.out, img)
 
 def skin(a):
-    found = []
-    for f in a.img:
-        img = load(f)
-        m = skin_mask(img)[0]
-        if m.any(): found.append(skin_LC(img[m][:, ::-1] / 255))
-        print(os.path.basename(f), "%.0f,%.0f" % found[-1] if m.any() else "no face")
-    if found: print("--skin %.0f,%.0f" % tuple(np.median(found, 0)))
+    def one(f):
+        m = skin_mask(img := load(f))[0]
+        return skin_LC(img[m][:, ::-1] / 255) if m.any() else None
+    with ThreadPoolExecutor(5) as ex: found = list(ex.map(one, a.img))
+    for f, lc in zip(a.img, found): print(os.path.basename(f), "%.0f,%.0f" % lc if lc else "no face")
+    if found := [lc for lc in found if lc]: print("--skin %.0f,%.0f" % tuple(np.median(found, 0)))
 
 def plan(a):
     img = load(a.img, a.rotate)
@@ -221,9 +220,8 @@ def plan(a):
                              for n, m in (("skin", skin), ("whites", white)) if m.any()), f"clipped {clipped(p):.1%}")
     sheet = (img * .3).astype(np.uint8)  # dark = cut by the crop
     sheet[inside] = img[inside]
+    grid(sheet, 10)
     for i in range(1, 10):
-        cv2.line(sheet, (W * i // 10, 0), (W * i // 10, H), (255, 255, 255), 1)
-        cv2.line(sheet, (0, H * i // 10), (W, H * i // 10), (255, 255, 255), 1)
         text(sheet, f".{i}", W * i // 10 + 4, 26); text(sheet, f".{i}", 4, H * i // 10 - 6)
     for x0, y0, x1, y1 in a.box or []:
         cv2.rectangle(sheet, (round(x0 * W), round(y0 * H)), (round(x1 * W), round(y1 * H)), (0, 230, 255), 4)
@@ -251,7 +249,7 @@ def steps(a):
     call("get_preview", max_dimension_px=1400)
     call("save_document", path=os.path.abspath(a.psd), format="PSD")
     if (k := JPG / max(w, h)) < 1: call("resize_image", width=round(w * k), height=round(h * k))
-    call("save_document", path=os.path.abspath(a.jpg), format="JPEG", quality=11)
+    call("save_document", path=os.path.abspath(a.jpg), format="JPEG", quality=QUALITY)
     call("close_document", save=False)
 
 def difference(after, final):
@@ -278,6 +276,8 @@ def put(a):
     if os.path.exists(a.out) and os.path.samefile(a.img, a.out): sys.exit("OUT has to be another file than IMG")  # its photo data is read at the end
     old = cv2.imread(a.img)  # as seen: a phone's portrait lies on its side in the file
     if old is None: sys.exit(f"can't read {a.img}")
+    if subprocess.run(["exiftool", "-s3", "-ColorComponents", a.img], capture_output=True, text=True).stdout.strip() in ("1", "4"):
+        sys.exit(f"{a.img} is grey or CMYK, and its profile won't fit the new file: convert it to sRGB first")
     new = old.copy()
     for at, before, after in a.piece:
         x, y = map(int, at.split(","))
@@ -286,17 +286,19 @@ def put(a):
         h, w = b.shape[:2]
         here = np.s_[y:y + h, x:x + w]
         if old[here].shape != b.shape or cv2.absdiff(old[here], b).max() > 2: sys.exit(f"{before} does not lie at {at}")
-        m = (cv2.absdiff(b, c).max(2) > 5).astype(np.uint8)  # the tools change the whole piece by a hair
-        m = cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8)), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        m = cv2.morphologyEx((cv2.absdiff(b, c).max(2) > 5).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))  # the tools change the whole piece by a hair
+        _, spots, sizes, _ = cv2.connectedComponentsWithStats(m)
+        m = ((spots > 0) & (sizes[spots, cv2.CC_STAT_AREA] >= 25)).astype(np.uint8)  # specks go by their area: a cable is thin, too
         if not m.any(): sys.exit(f"nothing changed in {after}")
         left, top, width, height = cv2.boundingRect(m)
         edge = " - up to the edge of the piece: cut a larger one" if (left == 0 and x) or (top == 0 and y) or (left + width == w and x + w < old.shape[1]) or (top + height == h and y + h < old.shape[0]) else ""
         print(f"changed: {x + left},{y + top} to {x + left + width},{y + top + height}{edge}")
-        soft = cv2.GaussianBlur(cv2.dilate(m, np.ones((5, 5), np.uint8)).astype(np.float32), (13, 13), 2)[..., None]
+        soft = cv2.GaussianBlur(cv2.dilate(m, np.ones((9, 9), np.uint8)).astype(np.float32), (9, 9), 2)[..., None]  # widened by as much as the blur reaches: nothing old shows through
         new[here] = np.round(c * soft + new[here] * (1 - soft))
-    if not cv2.imwrite(a.out, new, [cv2.IMWRITE_JPEG_QUALITY, 96, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]): sys.exit(f"could not write {a.out}")
-    subprocess.run(["exiftool", "-q", "-q", "-m", "-overwrite_original", "-tagsFromFile", a.img, "-all:all", "--Orientation", "-icc_profile",
-                    "-ThumbnailImage=", "-PhotoshopThumbnail=", a.out], check=True)  # the old thumbnail still shows what was removed
+    saved(a.out, new, 96, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444)
+    with open(a.img, "rb") as src:  # by its content: %20d in a name means something to exiftool
+        subprocess.run(["exiftool", "-q", "-q", "-m", "-overwrite_original", "-tagsFromFile", "-", "-all:all", "--Orientation", "-icc_profile", "-CodedCharacterSet",
+                        "-ThumbnailImage=", "-PhotoshopThumbnail=", a.out], check=True, stdin=src)  # the old thumbnail still shows what was removed
 
 def selftest():
     near = lambda got, want, tol: np.abs(np.array(got) - want).max() < tol or sys.exit(f"selftest: got {got}, want {want}")
@@ -361,29 +363,40 @@ def selftest():
         # put: a spot was removed from a piece, and the tool that did it changed the rest of the piece by a hair
         photo = np.random.default_rng(1).integers(60, 200, (600, 900, 3), np.uint8)
         piece = photo[200:400, 300:600]
-        fixed = cv2.add(piece, 2); fixed[80:120, 100:160] = 90
+        fixed = cv2.add(piece, 2); fixed[80:120, 100:160] = 90; fixed[10, 30] = 255  # and one speck
         for name, m in ("photo", photo), ("in", piece), ("out", fixed), ("small", fixed[:100]), ("same", piece): cv2.imwrite(f"{d}/{name}.png", m)
         def said(*pieces):
             with contextlib.redirect_stdout(io.StringIO()) as out: run(put, img=f"{d}/photo.png", out=f"{d}/new.png", piece=list(pieces))
             return out.getvalue()
         assert "400,280 to 460,320" in said(["300,200", f"{d}/in.png", f"{d}/out.png"])
         new = cv2.imread(f"{d}/new.png"); apart = np.abs(new.astype(int) - photo).max(2)
-        assert (new[290:310, 410:450] == 90).all() and apart[:270].max() == 0 and apart[330:].max() == 0 and apart[:, :390].max() == 0 and apart[:, 470:].max() == 0
+        assert (new[280:320, 400:460] == 90).all() and apart[:270].max() == 0 and apart[330:].max() == 0 and apart[:, :390].max() == 0 and apart[:, 470:].max() == 0
         for at, a, b in ("301,200", "in", "out"), ("300,200", "in", "small"), ("300,200", "in", "same"), ("800,500", "in", "out"):
             try: said([at, f"{d}/{a}.png", f"{d}/{b}.png"])
             except SystemExit as e: assert e.code, (at, a, b)
             else: sys.exit(f"selftest: put took {at} {a} {b}")
+        wall = np.full((200, 300, 3), 170, np.uint8); cv2.imwrite(f"{d}/wall.png", wall)  # cables, and a sign on a thin pole: gone, with no outline left on the wall
+        for width in 1, 2, 4:
+            for lines in [((0, 90), (299, 90))], [((20, 20), (280, 170))], [((150, 60), (150, 180)), ((130, 40), (170, 60))]:
+                there = wall.copy()
+                for a, b in lines: cv2.line(there, a, b, (40, 40, 40), width)
+                cv2.imwrite(f"{d}/there.png", there); cv2.imwrite(f"{d}/photo.png", np.vstack([there, there])); said(["0,200", f"{d}/there.png", f"{d}/wall.png"])
+                assert np.abs(cv2.imread(f"{d}/new.png")[200:].astype(int) - 170).max() == 0, (width, lines)
         # a phone's JPG lies on its side, turned by its tag: the piece and its place are as seen. The old thumbnail shows what was removed
         tags = lambda f, *t: subprocess.run(["exiftool", "-q", "-overwrite_original", *t, f"{d}/{f}"], check=True, capture_output=True, text=True).stdout
         for o in 6, 3, 8:
-            cv2.imwrite(f"{d}/o.jpg", photo); cv2.imwrite(f"{d}/thumb.jpg", photo[:120, :160]); tags("o.jpg", f"-Orientation#={o}", "-Artist=me", f"-ThumbnailImage<={d}/thumb.jpg")
+            cv2.imwrite(f"{d}/o.jpg", photo); cv2.imwrite(f"{d}/thumb.jpg", photo[:120, :160]); tags("o.jpg", f"-Orientation#={o}", "-Artist=me", "-CodedCharacterSet=UTF8", "-IPTC:Caption-Abstract=Čaj", f"-ThumbnailImage<={d}/thumb.jpg")
             subprocess.run(["magick", f"{d}/o.jpg", "-auto-orient", "-crop", "300x200+250+300", "+repage", f"PNG24:{d}/in.png"], check=True)
             fixed = cv2.imread(f"{d}/in.png"); fixed[80:120, 100:160] = 90; cv2.imwrite(f"{d}/out.png", fixed)
-            turned = argparse.Namespace(img=f"{d}/o.jpg", out=f"{d}/new.jpg", piece=[["250,300", f"{d}/in.png", f"{d}/out.png"]])
+            turned = argparse.Namespace(img=os.link(f"{d}/o.jpg", n := f"{d}/{o}%20d.jpg") or n, out=f"{d}/new.jpg", piece=[["250,300", f"{d}/in.png", f"{d}/out.png"]])
             with contextlib.redirect_stdout(io.StringIO()) as out: put(turned)
             assert "350,380 to 410,420" in out.getvalue() and np.abs(cv2.imread(f"{d}/new.jpg")[385:415, 355:405].astype(int) - 90).max() < 6, (o, out.getvalue())
-            assert tags("new.jpg", "-s3", "-n", "-Artist", "-ThumbnailImage", "-Orientation") == "me\n", o
-        turned.out = turned.img
+            assert tags("new.jpg", "-s3", "-n", "-Artist", "-IPTC:Caption-Abstract", "-ThumbnailImage", "-Orientation") == "me\nČaj\n", o
+        subprocess.run(["magick", f"{d}/o.jpg", "-colorspace", "Gray", f"{d}/grey.jpg"], check=True); turned.img = f"{d}/grey.jpg"  # its profile would not fit the new file
+        try: put(turned)
+        except SystemExit as e: assert "sRGB" in str(e.code), e.code
+        else: sys.exit("selftest: put took a grey photo")
+        turned.img = turned.out = f"{d}/o.jpg"
         try: put(turned)
         except SystemExit as e: assert e.code and tags("o.jpg", "-s3", "-Artist") == "me\n"
         else: sys.exit("selftest: put wrote over its own source")

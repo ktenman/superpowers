@@ -30,7 +30,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--frames", required=True, help="json: list of {id, scene, ...} (the locked delivery)")
     ap.add_argument("--frames-key", default=None, help="if the json is an object, key holding the list (e.g. 'delivered')")
-    ap.add_argument("--verdicts", required=True, help="json: list of {id, score, must_moment, edit_actions, ...}")
+    ap.add_argument("--verdicts", required=True, help="json: what tier-edit-actions.js returned, or its list of {id, score, must_moment, edit_actions, ...}")
     ap.add_argument("--tier1-size", type=int, required=True)
     ap.add_argument("--force-tier1", default="", help="comma-separated ids that must land in tier-1 (e.g. portfolio/preview picks)")
     ap.add_argument("--out", required=True)
@@ -41,7 +41,8 @@ def main():
     if a.frames_key:
         frames = frames[a.frames_key]
     scene = {e["id"]: e["scene"] for e in frames}
-    V = {v["id"]: v for v in json.load(open(a.verdicts))}
+    ranked = json.load(open(a.verdicts))
+    V = {v["id"]: v for v in (ranked["verdicts"] if isinstance(ranked, dict) else ranked)}
     missing = [i for i in scene if i not in V]
     if missing:
         raise SystemExit(f"no verdict for {len(missing)} frames: {missing[:5]}")

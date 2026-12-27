@@ -30,10 +30,10 @@ with nothing else to decide, on 44, the rule's on 1. The rule is for when nobody
    `previews/`, the result in `after/`. What does a new edge slice that the frame has whole: a head, a hand, a shoe, a
    word, a logo, a tree, a window? Who is half in? What went that belongs to the story? Is a head near the side of a
    frame shot at 24 mm or wider too long (`lens`, SKILL.md)? It gives a better box for each fault, or null. Put those
-   into `CROPS.json`, run `crop` again, look at the changed ones yourself.
+   into `CROPS.json`, run `crop` again (it renders only what has changed), look at the changed ones yourself.
 
 Then the photographer sees the sheets, hears which photos stay whole (the nulls in `CROPS.json`; they are on a sheet only
-when they get straightened), and vetoes: null in `CROPS.json`, `crop` again, `apply`.
+when they get straightened), and vetoes (SKILL.md, Vetoes). Then `apply`, without another `crop`.
 
 ## In a finished gallery
 

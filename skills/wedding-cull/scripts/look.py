@@ -15,7 +15,7 @@ sheet(s), flagged frames first: camera JPEG left, look right. Measure before cro
 import os, sys
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 import cv2, numpy as np
-from autocrop import COMPOSE, detector, save
+from autocrop import COMPOSE, detector, part, save
 
 # flag past these, look minus camera JPEG. One shoot: the full-strength preset the photographer called "too dark,
 # too much edit" measured median L* -3.1, near-black +6.1 points (43 of 60 frames flagged); the look they approved
@@ -24,16 +24,22 @@ LIMITS = (("L", -3, "darker"), ("black", 5, "shadows crushed"), ("face", -3, "fa
 
 def stats(img):
     lab = cv2.cvtColor(img.astype(np.float32) / 255, cv2.COLOR_BGR2Lab)
-    L = lab[..., 0]
-    fl, fw = [], []
+    L, W, faces = lab[..., 0], img.shape[1], []
     for f in detector(img.shape[1], img.shape[0])(img):
         if f[14] < COMPOSE or f[3] < 30: continue
-        p = L[max(int(f[1] + .3 * f[3]), 0):max(int(f[1] + .8 * f[3]), 0),  # inner box: skin, not hair
-              max(int(f[0] + .25 * f[2]), 0):max(int(f[0] + .75 * f[2]), 0)]
-        if p.size: fl.append(float(np.median(p))); fw.append(f[2] * f[3])
+        p = L[part(f, .25, .3, .75, .8)]  # inner box: skin, not hair
+        if p.size: faces.append((f[0] / W, f[1] / W, f[2] / W, float(np.median(p)), f[2] * f[3]))
     return {"L": float(np.median(L)), "black": float((L < 10).mean() * 100), "clip": float((L > 97).mean() * 100),
             "C": float(np.percentile(np.hypot(lab[..., 1], lab[..., 2]), 90)),
-            "face": float(np.average(fl, weights=fw)) if fl else None}
+            "faces": faces}
+
+def lighter(was, now):
+    """How much lighter the faces got: those found at the same place in both pictures, because one that only one of them shows would count as a
+    change. A photo that was turned or transformed has nothing at the same place: then all of them."""
+    same = [(p, q) for p in was for q in now if max(abs(p[0] - q[0]), abs(p[1] - q[1])) < p[2] / 2]
+    if same: was, now = zip(*same)
+    mean = lambda fs: float(np.average([f[3] for f in fs], weights=[f[4] for f in fs]))
+    return mean(now) - mean(was) if was and now else None
 
 def main(before, after, out):
     rows = []
@@ -43,7 +49,7 @@ def main(before, after, out):
         sb, sa = stats(b), stats(a)
         d = {"L": sa["L"] - sb["L"], "black": sa["black"] - sb["black"], "clip": sa["clip"] - sb["clip"],
              "colour": (sa["C"] / max(sb["C"], 1) - 1) * 100,
-             "face": None if None in (sa["face"], sb["face"]) else sa["face"] - sb["face"]}
+             "face": lighter(sb["faces"], sa["faces"])}
         flags = [name for k, lim, name in LIMITS if d[k] is not None and (d[k] < lim if lim < 0 else d[k] > lim)]
         rows.append((os.path.splitext(f)[0], d, flags, b, a))
     if not rows: sys.exit("nothing to measure")

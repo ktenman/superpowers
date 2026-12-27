@@ -14,19 +14,15 @@ checked after) or render JPGs through Photoshop/Camera Raw.
   crop     RAWDIR [MIN [PRESET.xmp [AMOUNT]]] [--by-eye CROPS.json]  crop + straighten proposals -> review sheet, writes
                                     nothing; the crops from CROPS.json (crops.md), without it from the faces it finds;
                                     PRESET (when preset runs after crop) renders the frames as preset will leave them
-  apply    RAWDIR OUTDIR            write the reviewed proposals, export those frames as JPGs
+  apply    RAWDIR [OUTDIR]          write the reviewed proposals; with OUTDIR also JPGs of those frames
   lens     RAWDIR ID PEOPLE [CROP [TURN]] [--write]  faces, or people at the side, pulled long by a wide lens: turns the view at
                                     the box PEOPLE in the uncropped photo with Camera Raw's Transform sliders -> that view;
                                     with CROP and TURN in it, as in recrop -> a finished JPG as a draft; writes nothing. With
                                     --write sliders and crop go into the sidecar too
-  cuts     RAWDIR JPGS              every finished JPG in the folder JPGS beside its whole camera frame, with the crop
-                                    drawn into the frame -> cuts/, for the check in review.md; prints each crop, where the
-                                    main faces are, and a face that was lit alone
-  recrop   RAWDIR ID CROP [TURN] [--unturned] [--write]  a crop of your own: turns the whole photo clockwise by TURN degrees
-                                    (default 0) about its middle, then cuts out CROP: LEFT,TOP,RIGHT,BOTTOM, 0 and 1 being
-                                    where its edges were before the turn -> a finished JPG as a draft, writes nothing;
-                                    --unturned: CROP was chosen in the frame as shot and moves along with the turn;
-                                    with --write the crop goes into the sidecar too
+  cuts     RAWDIR JPGS              every finished JPG in the folder JPGS beside its whole camera frame -> cuts/, with numbers for
+                                    each (review.md, step 1)
+  recrop   RAWDIR ID CROP [TURN] [--unturned] [--write]  a crop of your own in the photo turned by TURN degrees (SKILL.md) -> a
+                                    finished JPG as a draft, writes nothing; with --write the crop goes into the sidecar too
   export   RAWDIR OUTDIR [MIN]      JPGs of every photo rated >= MIN, rendered from its sidecar
   sidecars RAWDIR [STARS]           a sidecar for every photo that has none, but its stars inside (a DNG or HEIC after culling, a RAW rated
                                     in the camera), with everything the photo's own XMP says; the other jobs read only sidecars, so
@@ -39,13 +35,15 @@ checked after) or render JPGs through Photoshop/Camera Raw.
   selftest                          preset, write-back, backup, rating guard and crops on synthetic files
 
 A RAW folder's work files live in ~/Downloads/wedding-cull/<folder>-<6 hex of its full path>/:
-previews/, verify/, proposals.json, the review sheet(s) and xmp_backup_<YYYY-MM-DD>/. Jobs print it.
+previews/, verify/, proposals.json, the review sheet(s), an xmp_backup_<date>_<time>_<job>/ of each job that wrote sidecars, and renders/: `look` and `crop`
+take a picture from there when neither the photo nor its settings have changed (delete it after a change in Camera Raw itself). Jobs print the folder.
 JPGs: 5088px long edge, Photoshop quality 11, progressive with 5 scans, sRGB. With --full `export`, `apply`, `lens` and `recrop` keep every pixel.
 """
-import argparse, cmath, hashlib, itertools, json, math, re, shutil, subprocess, sys, tempfile, unicodedata
+import argparse, cmath, fcntl, hashlib, itertools, json, math, re, shutil, subprocess, sys, tempfile, unicodedata
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
-from os import cpu_count
+from datetime import datetime
+from os import W_OK, access, cpu_count, getpid, utime
 from pathlib import Path
 
 S = Path(__file__).resolve().parent / "scripts"
@@ -55,21 +53,19 @@ JPG = 5088, 11  # long edge px (0 = every pixel), Photoshop JPEG quality
 # inside the file). Of two photos with one name the sidecar belongs to the kind that comes first here.
 KINDS = tuple(f".{k}" for k in "cr3 cr2 crw arw nef nrw raf orf rw2 pef srw dng heic heif hif".split())
 PHONE = .6  # share of the look for a photo the phone has developed: nearer to the finished pictures of two trips than all of it
-LENS = "-XMP-crs:LensProfileEnable=1", "-XMP-crs:LensProfileSetup=LensDefaults", "-XMP-crs:AutoLateralCA=1"
+LENS = {"LensProfileEnable": "1", "LensProfileSetup": "LensDefaults", "AutoLateralCA": "1"}
 MODELS = Path.home() / ".cache/wedding-cull"
-# preset bookkeeping, not develop settings: never copied, and not expected in the sidecars afterwards
-META = ["PresetType", "Cluster", "UUID", "SupportsAmount", "SupportsColor", "SupportsMonochrome", "SupportsHDR",
-        "SupportsSceneReferred", "SupportsOutputReferred", "CameraModelRestriction", "Copyright", "ContactInfo",
-        "Name", "ShortName", "Group"]
-# ponytail: exiftool silently drops crs tags it doesn't know; these are copied by hand.
-# Extend the list if preset reports others missing.
-BY_HAND = ["ColorVariance", "CurveRefineSaturation"]
+RDF, CRS = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}", "{http://ns.adobe.com/camera-raw-settings/1.0/}"
+# No part of a look: its bookkeeping, and what was made for the one photo it was saved from
+NO_LOOK = (r"PresetType|Cluster|UUID|(Supports|Requires|ShowIn)\w+|CameraModelRestriction|Copyright|ContactInfo|Description|(Short|Sort)?Name|Group|"
+           r"AlreadyApplied|RawFileName|HasCrop|(Crop|Perspective|Upright|Retouch|RedEye)\w+|\w+BasedCorrections")
+OPTICS = r"LensProfile\w+|AutoLateralCA"
 # What AMOUNT scales, toward 0 or the neutral value given; point curves blend toward the straight line.
 # Anything else (versions, profile, hues, tone-region splits, sharpening, white balance) is copied as is.
 LOOK = re.compile(r"(Contrast|Highlights|Shadows|Whites|Blacks|Clarity)2012|Texture|Dehaze|Vibrance|Saturation|"
                   r"Parametric(Shadows|Darks|Lights|Highlights)|(Hue|Saturation|Luminance)Adjustment\w+|ColorGrade\w+(Sat|Lum)|"
                   r"SplitToning(Shadow|Highlight)Saturation|SplitToningBalance|ShadowTint|(Red|Green|Blue)(Hue|Saturation)|"
-                  r"PostCropVignette(Amount|HighlightContrast)|GrainAmount|ColorVariance")
+                  r"PostCropVignette(Amount|HighlightContrast)|GrainAmount|ColorVariance|Glow")
 NEUTRAL = {"GrainSize": 25, "GrainFrequency": 50, "PostCropVignetteMidpoint": 50, "PostCropVignetteFeather": 50,
            "PostCropVignetteRoundness": 0, "ColorGradeBlending": 50, "CurveRefineSaturation": 100}
 LIFT = ("Shadows2012", "Blacks2012", "ParametricShadows", "ParametricDarks")  # raised: kept at full by scaled()
@@ -108,18 +104,20 @@ def rated(raw, n):  # sidecars rated >= n
 def key(name):  # the file system finds a file in any capitals and either spelling of an umlaut: so do we
     return unicodedata.normalize("NFC", name).lower()
 
-def photos(raw):  # key(name) -> photo; macOS's ._ files aren't any
-    fs = [f for f in raw.iterdir() if f.suffix.lower() in KINDS and f.name[0] != "."]
-    return {key(f.stem): f for f in sorted(fs, key=lambda f: -KINDS.index(f.suffix.lower()))}
+def every(raw):  # photo in the folder; macOS's ._ files aren't any
+    return [f for f in raw.iterdir() if f.suffix.lower() in KINDS and f.name[0] != "."]
+
+def photos(raw):  # key(name) -> photo
+    return {key(f.stem): f for f in sorted(every(raw), key=lambda f: -KINDS.index(f.suffix.lower()))}
 
 def named(why, names):
     if names: print(f"{why}: {', '.join(sorted(names)[:10])}" + f" and {len(names) - 10} more" * (len(names) > 10))
 
 def left_out(raw):  # names the photos that no job sees
-    fs = photos(raw)
-    for why, names in (("no sidecar", [f.name for f in fs.values() if not f.with_suffix(".xmp").exists()]),
-                       ("the sidecar of that name belongs to another photo", [f.name for f in raw.iterdir() if f.suffix.lower() in KINDS and f.name[0] != "." and f not in fs.values()])):
-        named(f"left out, {why}", names)
+    fs, says = set(photos(raw).values()), {key(x.stem): t for x, t in tagged(("XMP:Rating", "Warning", "Error"), ("-ext", "xmp", raw)).items()}
+    named("left out, no sidecar", [f.name for f in fs if not f.with_suffix(".xmp").exists()])
+    named("left out, its sidecar is damaged", [f.name for f in fs if (t := says.get(key(f.stem))) and not any(k.endswith(":Rating") for k in t)])
+    named("left out, the sidecar of that name belongs to another photo", [f.name for f in every(raw) if f not in fs])
 
 def found(raw, sidecars):  # the photo of each sidecar; one without is named
     fs = photos(raw)
@@ -127,10 +125,10 @@ def found(raw, sidecars):  # the photo of each sidecar; one without is named
         if key(x.stem) not in fs: print(f"skip {x.stem}: no photo")
     return [fs[key(x.stem)] for x in sidecars if key(x.stem) in fs]
 
-def existing(fs, what):  # the files that exist; each missing one is named
-    for f in fs:
-        if not f.exists(): print(f"skip {f.stem}: no {what}")
-    return [f for f in fs if f.exists()]
+def existing(xs):  # the sidecars that exist; each missing one is named
+    for x in xs:
+        if not x.exists(): print(f"skip {x.stem}: no sidecar")
+    return [x for x in xs if x.exists()]
 
 def tagged(tags, fs):  # photo -> its tags that are there; one that exiftool can't read has none and doesn't stop the others
     r = subprocess.run(["exiftool", "-q", "-q", "-m", "-j", "-n", "-G1", *(f"-{t}" for t in tags), *fs], stdout=subprocess.PIPE, text=True).stdout if fs else ""
@@ -146,35 +144,73 @@ def framed(x):  # cropped, straightened or transformed: a crop chosen without th
 def framed_ones(xs):  # names of the sidecars that are
     return {x.stem for x, t in tagged(("XMP-crs:HasCrop", "XMP-crs:Perspective*"), xs).items() if framed({k.split(":")[1]: v for k, v in t.items()})}
 
+def unfit(o, x):  # why a crop chosen in the camera's picture doesn't fit a photo: o = its orientation, x = what its sidecar says
+    if o not in (1, 3, 6, 8): return "mirrored"
+    if x.get("Orientation", o) != o: return "turned by hand in Lightroom"  # Camera Raw follows the sidecar, the camera's JPEG doesn't
+
+def shot(fs):  # photo -> its orientation, and when it was taken: another photo that has got its name was taken at another time
+    got = tagged(("Orientation", "DateTimeOriginal", "SubSecTimeOriginal"), fs)
+    one = lambda f, name: next((v for k, v in got.get(f, {}).items() if k.endswith(f":{name}")), None)
+    return {f: (one(f, "Orientation") or 1, f"{one(f, 'DateTimeOriginal')} {one(f, 'SubSecTimeOriginal')}") for f in fs}
+
+def fitting(fs):  # the photos that still take a crop chosen in the camera's picture; the others are named
+    of, left = shot(fs), {}
+    got = tagged(("XMP-crs:HasCrop", "XMP-crs:Perspective*", "XMP-tiff:Orientation"), [f.with_suffix(".xmp") for f in fs])
+    for f in fs:
+        x = {k.split(":")[1]: v for k, v in got.get(f.with_suffix(".xmp"), {}).items()}
+        if why := "already cropped, straightened or transformed" if framed(x) else unfit(of[f][0], x): left[f] = why
+    for why in sorted({*left.values()}): named(f"left alone, {why}", [f.stem for f in left if left[f] == why])
+    return [f for f in fs if f not in left]
+
+def stamp(f):  # of a photo: another one that has got its name has another
+    return (s := f.stat()).st_mtime_ns + s.st_size
+
 def sidecars(raw, stars):
     fs, ratings = photos(raw).values(), ("XMP-xmp:Rating", "IFD0:Rating")  # inside: from a culling app or the camera
-    none = [f for f in fs if not f.with_suffix(".xmp").exists()]
+    none = {f for f in fs if not f.with_suffix(".xmp").exists()}
     inside = tagged(ratings, none)
     own = {f: n for f in none if (n := next((v for k in ratings if (v := inside.get(f, {}).get(k))), 0))}
     want = {f: own.get(f, stars) for f in none if f in own or stars}
-    if want: subprocess.run(["exiftool", "-q", "-q", "-m", "-b", "-XMP", "-w", "%d%f.xmp", *want])  # its XMP as it is: exiftool's own copy loses the settings it doesn't know
-    for n in set(want.values()):
-        if xs := [f.with_suffix(".xmp") for f in want if want[f] == n != inside.get(f, {}).get(ratings[0])]: run("exiftool", "-q", "-overwrite_original", f"-XMP-xmp:Rating={n}", *xs)
-    print(f"ok: {len(own)} sidecars made from the stars inside a photo" + f", {len(want) - len(own)} with {stars} stars" * (len(want) > len(own)))
+    with tempfile.TemporaryDirectory() as t:  # beside its photo only when it is ready: one without its stars would never be looked at again
+        made = {f: Path(t) / f"{f.stem}.xmp" for f in want}
+        if want: subprocess.run(["exiftool", "-q", "-q", "-m", "-b", "-XMP", "-w", f"{t}/%f.xmp", *want])  # its XMP as it is: exiftool's own copy loses the settings it doesn't know
+        for n in set(want.values()):
+            if xs := [made[f] for f in want if want[f] == n != inside.get(f, {}).get(ratings[0])]: subprocess.run(["exiftool", "-q", "-overwrite_original", f"-XMP-xmp:Rating={n}", *xs])
+        has = tagged(ratings[:1], made.values())
+        ready = {f for f, m in made.items() if has.get(m, {}).get(ratings[0]) == want[f]}  # one photo with damaged XMP doesn't stop the others
+        for f in ready:
+            if not (x := f.with_suffix(".xmp")).exists(): whole(x, made[f].read_bytes())  # not over one that Lightroom has saved meanwhile
+    given = ready - own.keys()
+    print(f"ok: {len(ready - given)} sidecars made from the stars inside a photo" + f", {len(given)} with {stars} stars" * bool(given))
+    named("no sidecar made, what is written inside the photo is damaged (give it its stars in Lightroom)", [f.name for f in want if f not in ready])
     if stars:
         there = tagged(ratings[:1], [f.with_suffix(".xmp") for f in fs if f not in none])
         named("no stars in the sidecar, it stays as it is", [f.name for f in fs if f not in none and not there.get(f.with_suffix(".xmp"), {}).get(ratings[0])])
     left_out(raw)
 
-def marks(raw, keep):  # every sidecar's file name and the tags in keep; not macOS's ._ files, which come and go with a write
-    return sorted(l for l in out("exiftool", "-q", "-T", "-FileName", *(f"-{t}" for t in keep), "-ext", "xmp", raw).splitlines() if l[0] != ".")
+def whole(x, data):  # a sidecar as a whole, or as it was: half of one has no stars
+    part = x.with_name(f"{x.name}.part")
+    try:
+        part.write_bytes(data)
+        if x.exists(): shutil.copymode(x, part)
+        part.replace(x)
+    finally: part.unlink(missing_ok=True)
 
-def guarded(raw, work, write, keep=("Rating", "Label")):
-    """Back every sidecar up (the day's first copy is kept), write, then check no rating or label moved."""
-    b = work / f"xmp_backup_{date.today()}"
-    b.mkdir(parents=True, exist_ok=True)
-    before = marks(raw, keep)
-    for name in (m.split("\t")[0] for m in before):  # the sidecars exiftool sees: every one a job can write
-        if not (b / name).exists(): shutil.copy2(raw / name, b)
+def guarded(work, xs, write, keep=("Rating", "Label")):
+    """Save the sidecars that write is about to change, in a folder named after the time and the job, then check that it moved no rating or label."""
+    if shut := [x.name for x in xs if not access(x, W_OK)]: named("locked or read-only", shut); sys.exit("nothing written")
+    for x in xs: x.with_name(f"{x.name}_exiftool_tmp").unlink(missing_ok=True)  # of a job that was killed: exiftool refuses to write where one lies
+    marks = lambda: tagged([f"XMP-xmp:{t}" for t in keep], xs)
+    shutil.rmtree(part := work / "unfinished-backup", ignore_errors=True); part.mkdir()
+    for x in xs: shutil.copy2(x, part)
+    b = part.rename(work / f"xmp_backup_{f'{datetime.now():%Y-%m-%d_%H-%M-%S-%f}'[:-3]}_{sys.argv[1]}")  # all at once: half a backup would count as one
     print(f"backup: {b}")
+    was = marks()
     try: return write()
     finally:
-        if marks(raw, keep) != before: sys.exit(f"RATING/LABEL CHANGED - restore the sidecars from {b}")
+        now, says = marks(), lambda m, x: " ".join(map(str, m.get(x, {}).values()))
+        if moved := [f"{x.name} ({says(was, x)} -> {says(now, x)})" for x in xs if was.get(x) != now.get(x)]:
+            sys.exit(f"RATING/LABEL CHANGED, if nobody else did that meanwhile copy these sidecars back from {b}: {', '.join(moved)}")
 
 def scaled(xmp, amount, work, lift=1):
     """The preset at AMOUNT, like Lightroom's Amount slider, saved in the work folder -- except its shadow lift
@@ -186,16 +222,15 @@ def scaled(xmp, amount, work, lift=1):
         if not (LOOK.fullmatch(k) or k in NEUTRAL) or not re.fullmatch(r"[+-]?\d+(\.\d+)?", v): return m[0]
         x = float(v)
         lifts = (k in LIFT and x > 0) or (k == "Contrast2012" and x < 0)
-        if lifts and lift == 1: return m[0]
         x = NEUTRAL.get(k, 0) + (lift if lifts else amount) * (x - NEUTRAL.get(k, 0))
-        s = f"{x:.{len(v.split('.')[1])}f}" if "." in v else str(round(x))
+        places = len(v.partition(".")[2])
+        s = f"{x:.{places}f}" if places else str(round(x))
         s = "+" + s if v.startswith("+") and x > 0 else s
         return m[0][:m.start("v") - m.start()] + s + m[0][m.end("v") - m.start():]
     t = re.sub(r'crs:(?P<k>\w+)="(?P<v>[^"]*)"', one, xmp.read_text())
-    t = re.sub(r"<crs:(?P<k>\w+)>(?P<v>[^<]*)</crs:(?P=k)>", one, t)  # a preset saved by exiftool has elements
+    t = re.sub(r"<crs:(?P<k>\w+)>(?P<v>[^<]*)</crs:(?P=k)>", one, t)  # a look saved by exiftool has elements
     t = re.sub(r"<rdf:li>(\d+), (\d+)</rdf:li>",
                lambda m: f"<rdf:li>{m[1]}, {round(int(m[1]) + amount * (int(m[2]) - int(m[1])))}</rdf:li>", t)
-    work.mkdir(parents=True, exist_ok=True)
     (f := work / f"{xmp.stem} {amount:.0%}{'' if lift == 1 else ' phone'}.xmp").write_text(t)
     return f
 
@@ -203,71 +238,98 @@ def developed(files):  # the photos a phone has developed already: HEIC, HEIF an
     make = tagged(["IFD0:Make"], [f for f in files if f.suffix.lower() == ".dng"])
     return {f for f in files if f.suffix.lower() in (".heic", ".heif", ".hif") or make.get(f, {}).get("IFD0:Make") == "Apple"}
 
-def own_profile(files):  # sidecars beside their photos: any setting, even a crop, turns an iPhone's DNG pale unless a profile is named
+def phones(files):  # of these sidecars, each beside its photo, those of the photos that a phone has developed
     fs = photos(files[0].parent) if files else {}
     dev = developed([fs[key(f.stem)] for f in files if key(f.stem) in fs])
-    if own := [f for f in files if fs.get(key(f.stem)) in dev]:  # cg: only where there is none
-        run("exiftool", "-q", "-overwrite_original", "-wm", "cg", "-XMP-crs:CameraProfile=Embedded", *own)
+    return [f for f in files if fs.get(key(f.stem)) in dev]
 
-def settings(tags, x):  # into the sidecar x beside its photo
-    run("exiftool", "-q", "-overwrite_original", *tags, x)
-    own_profile([x])
+def parsed(f):  # the XML of a sidecar or a look; its names for the namespaces stay when it is written
+    try:
+        it = ET.iterparse(f, ["start-ns"])
+        for _, (prefix, uri) in it:
+            if not re.fullmatch(r"(ns\d+)?", prefix): ET.register_namespace(prefix, uri)
+    except ET.ParseError as e: sys.exit(f"{f}: not XMP that can be read ({e}), nothing written")
+    return it.root
+
+def tops(root):  # what it says of the photo itself; the descriptions further in belong to masks, to the profile ...
+    return [d for r in root.iter(f"{RDF}RDF") for d in r.findall(f"{RDF}Description")]
+
+def settings(f):  # Camera Raw's settings in a sidecar or a look: name -> value, or the XML of a nested one
+    got = {}
+    for d in tops(parsed(f)):
+        got |= {k[len(CRS):]: v for k, v in d.items() if k.startswith(CRS)}
+        got |= {e.tag[len(CRS):]: e if len(e) or e.attrib else e.text or "" for e in d if e.tag.startswith(CRS)}
+    return got
+
+def put(todo):
+    """Camera Raw settings into sidecars beside their photos: {sidecar: {name: value, or the XML of a nested one}}. Not through exiftool: it leaves out those
+    it doesn't know, without a word. Any setting, even a crop, turns an iPhone's DNG pale unless a profile is named."""
+    own = phones(list(todo))
+    def changed(x):
+        new = {"CameraProfile": settings(x).get("CameraProfile", "Embedded")} | todo[x] if x in own else todo[x]
+        for d in (ds := tops(root := parsed(x)) or [ET.SubElement(next(root.iter(f"{RDF}RDF")), f"{RDF}Description", {f"{RDF}about": ""})]):
+            for n in new:
+                d.attrib.pop(CRS + n, None)
+                for e in d.findall(CRS + n): d.remove(e)
+        for n, v in new.items():
+            if isinstance(v, str): ET.SubElement(ds[0], CRS + n).text = v
+            else: ds[0].append(v)
+        return ET.tostring(root, "utf-8")
+    for x in todo: changed(x)  # one that can't be read stops it before anything is written
+    for x in todo: whole(x, changed(x))  # each read again right before: the stars that another program has saved meanwhile stay
 
 def write_look(look, amount, files, work):
-    """The look into these sidecars, each beside its photo. A photo developed by a phone keeps its own profile (without it an iPhone's
-    DNG turns pale), gets no lens correction or sharpening a second time, and takes PHONE of the look."""
-    dev = {key(f.stem) for f in developed(found(files[0].parent, files))}
-    if raws := [f for f in files if key(f.stem) not in dev]: put(look if amount == 1 else scaled(look, amount, work), raws, LENS)
-    if own := [f for f in files if key(f.stem) in dev]:
-        put(scaled(look, amount * PHONE, work, PHONE), own, ["-XMP-crs:CameraProfile=Embedded"],
-            {"LensProfileEnable", "LensProfileSetup", "AutoLateralCA", "CameraProfile", "Sharpness", "SharpenRadius", "SharpenDetail", "SharpenEdgeMasking"})
-
-def put(look, files, own, leave=frozenset()):  # every setting of the preset but those in leave, then our own
-    tags = lambda s: set(re.findall(r"crs:[A-Za-z0-9]+", s))
-    want = tags(look.read_text()) - {f"crs:{t}" for t in (*META, *leave)}  # every setting, none of the preset's bookkeeping
-    # read by exiftool: a preset saved by exiftool (a copy without some tags) has them as elements, not attributes
-    by_hand = {t: v for t, v in zip(BY_HAND, out("exiftool", "-T", "-n", *(f"-{t}" for t in BY_HAND), look)
-                                    .rstrip("\n").split("\t")) if v not in ("-", "")}
-    run("exiftool", "-q", "-overwrite_original", "-tagsFromFile", look, "-XMP-crs:all", *[f"--{t}" for t in (*META, *leave)], *own, *files)
-    last = f"<crs:{own[-1].split(':')[1].split('=')[0]}>"
-    for f in files:
-        x = f.read_bytes().decode()
-        for t, v in by_hand.items():
-            if f"crs:{t}" not in x:
-                x = x.replace(last, f"<crs:{t}>{v}</crs:{t}>\n  {last}", 1)
-        f.write_bytes(x.encode())
-        miss = sorted(want - tags(x))  # check: every setting landed
-        if miss: sys.exit(f"MISSING in {f}: {' '.join(miss)}")
+    """The look into these sidecars, each beside its photo. A photo developed by a phone keeps its own profile (without it an iPhone's DNG turns pale), gets no
+    lens correction or sharpening a second time, and takes PHONE of the look. A lens profile picked by hand stays instead of the look's."""
+    own, todo = phones(files), {}
+    full = settings(look if amount == 1 else scaled(look, amount, work)) | LENS
+    less = own and settings(scaled(look, amount * PHONE, work, PHONE))
+    has = lambda tag: any(re.fullmatch(tag, n) and v.find(f".//{RDF}li") is not None for n, v in full.items() if not isinstance(v, str))
+    one = [w for w, there in (("crop or Transform", framed(full)), ("masks", has(r"\w+BasedCorrections")), ("healing spots", has(r"(Retouch|RedEye)\w+"))) if there]
+    if one: print(f"made for one photo, so left out of the look: {', '.join(one)} (for those apply it in Lightroom)")
+    for x in files:
+        without = [NO_LOOK]
+        if x in own: without += [OPTICS, r"CameraProfile\w*|Sharp\w+"]
+        if settings(x).get("LensProfileSetup") == "Custom": without.append(OPTICS)
+        todo[x] = {n: v for n, v in (less if x in own else full).items() if not re.fullmatch("|".join(without), n)}
+    put(todo)
 
 def preset(raw, work, look, n, amount):
     files = rated(raw, n)
     if not files: sys.exit(f"no sidecars rated >= {n}")
-    guarded(raw, work, lambda: write_look(look, amount, files, work))
+    guarded(work, files, lambda: write_look(look, amount, files, work))
     print(f"ok: {len(files)} sidecars updated, look at {amount:.0%}")
 
 def camera_jpeg(src, x):  # the JPEG a camera puts into its RAW -> x; False without one of the photo's shape
     exif = lambda *a, **kw: subprocess.run(["exiftool", "-q", "-q", "-m", *a, src], **kw).stdout
-    size = [int(n) for n in re.findall(r"\d+", exif("-s3", "-ImageSize", stdout=subprocess.PIPE, text=True))]  # not ImageWidth: a Fuji's is that of the JPEG
-    for tag in ("PreviewImage", "JpgFromRaw") if size else ():  # the small one first: matching two pictures of 45 megapixels took 46 GB of memory
+    says = [int(n) for n in re.findall(r"\d+", exif("-s3", "-n", "-ImageSize", "-Orientation", stdout=subprocess.PIPE, text=True))]  # not ImageWidth: a Fuji's is that of the JPEG
+    for tag in ("PreviewImage", "JpgFromRaw") if says else ():  # the small one first: matching two pictures of 45 megapixels took 46 GB of memory
         with open(x, "wb") as fh: exif("-b", f"-{tag}", stdout=fh)
         is_a = subprocess.run(["magick", "identify", "-format", "%m %w %h ", x], capture_output=True, text=True).stdout.split()
-        if is_a[:1] == ["JPEG"] and int(is_a[1]) >= 1000 and abs(int(is_a[1]) / int(is_a[2]) / (size[0] / size[1]) - 1) < .02:
-            run("exiftool", "-q", "-q", "-overwrite_original", "-tagsFromFile", src, "-Orientation", x)
+        if is_a[:1] == ["JPEG"] and int(is_a[1]) >= 1000 and abs(int(is_a[1]) / int(is_a[2]) / (says[0] / says[1]) - 1) < .02:
+            run("exiftool", "-q", "-q", "-overwrite_original", "-n", f"-Orientation={(says + [1])[2]}", x)
             return True
+
+def jpegs(raw, dest, ids, make, size, *quality):
+    """An upright JPEG of each photo in dest, from the picture that make(photo, x) puts at x. One from an earlier run stays, unless another photo has that name
+    now: its time is the photo's stamp. -> the names of those that can't be made."""
+    dest.mkdir(parents=True, exist_ok=True)
+    fs = photos(raw)
+    def one(i):
+        if not (src := fs.get(key(i))): return f"{i} (no photo)"
+        dst, at = dest / f"{i}.jpg", stamp(src)
+        if dst.exists() and dst.stat().st_mtime_ns == at: return
+        with tempfile.TemporaryDirectory() as t:  # and not with magick to its place: half a picture would stay there, and %20d in a name be read as a number
+            x, y = Path(t) / "x.jpg", Path(t) / "y.jpg"  # auto-orient bakes the turn into the pixels, sips leaves it as a tag (hard-won: NEVER -rotate)
+            if not make(src, x) or subprocess.run(["magick", x, "-auto-orient", "-resize", f"{size}x{size}>", *quality, y], capture_output=True).returncode: return i
+            utime(y, ns=(at, at)); shutil.copy2(y, part := dest / f"{i}.{getpid()}.part"); part.replace(dst)
+    with ThreadPoolExecutor(cpu_count()) as ex: return [i for i in ex.map(one, ids) if i]
 
 def asshot(raw, dest, ids):
     """The camera's own JPEG of each photo (inside the RAW), oriented: what look and level measure against. Its tilt reads
     steadier than the sips previews' (they disagreed by over 0.5 deg on 1 frame in 5). Without one of the photo's shape (HDR PQ, HEIC;
     a Nikon has a thumbnail beside the big one, a Sony set to 16:9 black bars) macOS develops the photo."""
-    dest.mkdir(parents=True, exist_ok=True)
-    fs = photos(raw)
-    def one(i):
-        dst = dest / f"{i}.jpg"
-        if dst.exists() and dst.stat().st_size: return
-        with tempfile.TemporaryDirectory() as t:
-            if not camera_jpeg(fs[key(i)], x := Path(t) / "x.jpg"): return i
-            run("magick", x, "-auto-orient", "-resize", "1620x1620>", dst)
-    with ThreadPoolExecutor(cpu_count()) as ex: left = [i for i in ex.map(one, ids) if i]
+    left = jpegs(raw, dest, ids, camera_jpeg, 1620)
     if left: print(f"no camera JPEG in {len(left)} of {len(ids)} photos, macOS develops them: ", end=""); orient(raw, dest, 1600, 88, left)
 
 def look(raw, work, xmp, n, amount):
@@ -279,9 +341,10 @@ def look(raw, work, xmp, n, amount):
     for d in (stage, dest): shutil.rmtree(d, ignore_errors=True)
     stage.mkdir()
     try:  # the real sidecars are only read
-        for f in fs: clone(f, stage); shutil.copy(raw / f"{f.stem}.xmp", stage)
-        write_look(xmp, amount, [stage / f"{f.stem}.xmp" for f in fs], work)
-        render(dest, 1600, 8, [stage / f.name for f in fs])
+        for f in fs: (stage / f.name).symlink_to(f); shutil.copy(raw / f"{f.stem}.xmp", stage)
+        write_look(xmp, amount, xs := [stage / f"{f.stem}.xmp" for f in fs], work)
+        put(dict.fromkeys(xs, WHOLE))  # the camera's own JPEG beside it is never cropped
+        pictures(work, stage, dest, fs)
     finally: shutil.rmtree(stage)
     for f in work.glob("look*.jpg"): f.unlink()  # a rerun with fewer pages leaves none behind
     print(out("uv", "run", "-q", S / "look.py", work / "asshot", dest, work / "look.jpg"), end="")
@@ -289,33 +352,20 @@ def look(raw, work, xmp, n, amount):
 
 def tag(raw, work, frames, key, value, label):
     """Cull write-back: keyword (added to dc:subject) or colour label on the sidecars of the frames in FRAMES[KEY]."""
-    files = existing([raw / f"{v['id']}.xmp" for v in json.loads(frames.read_text())[key]], "sidecar")
+    files = existing([raw / f"{v['id']}.xmp" for v in json.loads(frames.read_text())[key]])
     if not files: sys.exit("no sidecars to write")
     # removing the keyword before adding it keeps a rerun from listing it twice
     tags = [f"-XMP-xmp:Label={value}"] if label else [f"-XMP-dc:Subject-={value}", f"-XMP-dc:Subject+={value}"]
-    guarded(raw, work, lambda: run("exiftool", "-q", "-overwrite_original", *tags, *files),
+    guarded(work, files, lambda: run("exiftool", "-q", "-overwrite_original", *tags, *files),
             ("Rating",) if label else ("Rating", "Label"))
     print(f"ok: {len(files)} sidecars updated")
 
-def orient(raw, dest, size, quality, ids=None):
-    """Photo -> oriented JPEG per id, resumable. sips leaves a portrait RAW as landscape pixels plus an
-    orientation tag; magick -auto-orient bakes it into the pixels (hard-won: NEVER -rotate)."""
-    fs = photos(raw)
-    if ids is None: ids = [f.stem for f in fs.values()]
-    dest.mkdir(parents=True, exist_ok=True)
-    def one(i):
-        src, dst = fs.get(key(i)), dest / f"{i}.jpg"
-        if dst.exists() and dst.stat().st_size: return None
-        if not src: return f"{i} (no photo)"
-        with tempfile.TemporaryDirectory() as t:
-            x = Path(t) / "x.jpg"  # macOS can't develop every RAW (a Fuji's compressed ones): then the camera's JPEG
-            ok = (not subprocess.run(["sips", "-s", "format", "jpeg", "-Z", str(size), src, "--out", x], capture_output=True).returncode or camera_jpeg(src, x)) and \
-                 not subprocess.run(["magick", x, "-auto-orient", "-resize", f"{size}x{size}>", "-quality", str(quality), dst], capture_output=True).returncode
-        if not ok: dst.unlink(missing_ok=True)
-        return None if ok else i
-    with ThreadPoolExecutor(cpu_count()) as ex:
-        failed = [f for f in ex.map(one, ids) if f]
+def orient(raw, dest, size, quality, ids=None):  # every photo, or these, as macOS develops them -> the names of those that failed
+    if ids is None: ids = [f.stem for f in photos(raw).values()]
+    sips = lambda src, x: not subprocess.run(["sips", "-s", "format", "jpeg", "-Z", str(size), src, "--out", x], capture_output=True).returncode
+    failed = jpegs(raw, dest, ids, lambda src, x: sips(src, x) or camera_jpeg(src, x), size, "-quality", str(quality))  # it can't develop every RAW (a Fuji's compressed ones)
     print(f"{len(ids) - len(failed)} oriented JPEGs in {dest}" + (f"; FAILED: {', '.join(failed)}" if failed else ""))
+    return failed
 
 def render(dest, size, quality, raws):
     """Photoshop renders each RAW through Camera Raw with its sidecar (develop, crop, Upright) -> sRGB <id>.jpg.
@@ -328,12 +378,27 @@ def render(dest, size, quality, raws):
             "-e", "end timeout", "-e", "end run", S / "ps_render.jsx", dest, size, quality, *raws).strip()
     print(r)
     if "FAIL" in r: sys.exit("some frames did not render")
-    # tried with the photographer's own masks, their .acr files beside the RAWs, at +2 EV: nothing changed in the picture
+    unmasked(raws)
+
+def unmasked(raws):  # tried with the photographer's own masks, their .acr files beside the RAWs, at +2 EV: nothing changed in the picture
     ai = [f.stem for f in raws if "Mask/Image" in f.with_suffix(".xmp").read_text(errors="replace")]
     if ai: print(f"without the masks that AI made (skin, subject, sky ...), Camera Raw leaves them out here; export from Lightroom: {' '.join(ai)}")
 
+def pictures(work, stage, dest, fs):
+    """A 1600px picture in dest of each of these photos with its sidecar in stage. Photoshop takes seconds for one, so it stays for the next run, for the
+    same photo with the same settings."""
+    (kept := work / "renders").mkdir(exist_ok=True); dest.mkdir(exist_ok=True)
+    of = {f: kept / f"{hashlib.sha1(f'{f.name} {stamp(f)} '.encode() + (stage / f'{f.stem}.xmp').read_bytes()).hexdigest()}.jpg" for f in fs}
+    new = [f for f in fs if not of[f].exists()]
+    for f in new:
+        if (s := stage / f.name).is_symlink(): s.unlink(); clone(f, stage)  # Photoshop refuses to open a link
+    render(stage / "new", 1600, 8, [stage / f.name for f in new])
+    unmasked([stage / f.name for f in fs if f not in new])
+    for f in new: (stage / "new" / f"{f.stem}.jpg").replace(of[f])
+    for f in fs: (d := dest / f"{f.stem}.jpg").unlink(missing_ok=True); d.hardlink_to(of[f])
+
 def previews(raw, work, ids=None):  # one size for the cache that crop, the cull's metrics and its screens share
-    orient(raw, work / "previews", 1600, 88, ids)
+    return orient(raw, work / "previews", 1600, 88, ids)
 
 def clone(src, folder):  # APFS clone: instant and takes no space; a plain copy where cloning can't work
     if subprocess.run(["cp", "-c", src, folder], stderr=subprocess.DEVNULL).returncode: shutil.copy(src, folder)
@@ -348,49 +413,58 @@ def chosen(path):  # the crops that somebody chose by looking at the whole frame
         if not ok: sys.exit(f"{i}: {b} isn't [left, top, right, bottom] from 0 to 1, or null for the whole frame")
     return boxes
 
-def by_eye(boxes, name, props):  # in place of the crops that the face rule proposes
-    p, eye = json.loads(props.read_text()), {key(i): b for i, b in boxes.items()}
+def by_eye(boxes, name, p):  # in place of the crops that the face rule proposes
+    eye = {key(i): b for i, b in boxes.items()}
     for i, q in p.items():
         b = eye.get(key(i))
         if b == [0, 0, 1, 1]: b = None
         q.update(crop=b, why=f"by eye: {(b[2] - b[0]) * (b[3] - b[1]):.0%} of the frame" if b else "by eye: whole")
-    props.write_text(json.dumps(p, indent=1))
     named(f"whole, because without a crop in {name}", [i for i in p if key(i) not in eye])
     named(f"in {name}, but not proposed", [i for i in boxes if key(i) not in map(key, p)])
 
+LEVEL = {"PerspectiveUpright": "3"}
+WHOLE = {"PerspectiveUpright": "0", "CropLeft": "0", "CropTop": "0", "CropRight": "1", "CropBottom": "1", "CropAngle": "0"}  # HasCrop=False alone leaves the crop on
+
+def crop_to(box, turn, o, w, h):  # as settings
+    return {"HasCrop": "True"} | {k: f"{v:.6f}" for k, v in cropped(box, turn, o, w, h).items()}
+
+def proposed(q):  # the settings of a proposal, none for a photo that stays as shot
+    c = q["crop"]
+    if c and q["level"] and q.get("turn"): c = placed(c, q["turn"], q["shape"], True)
+    return (LEVEL if q["level"] else {}) | (crop_to(c, 0, q["orient"], 1, 1) if c else {})
+
 def crop(raw, work, n, look=None, amount=0.5, eye=None):
     boxes = eye and chosen(eye)
-    models()
-    fs = photos(raw)
-    previews(raw, work, [f.stem for f in found(raw, rated(raw, n))])  # all that propose reads
+    models()  # the sheet measures the eyes, whoever chose the crop
+    fs = fitting(found(raw, rated(raw, n)))
+    failed = previews(raw, work, [f.stem for f in fs])
     done, props = work / "proposals.json", work / "unfinished.json"
     done.unlink(missing_ok=True)  # `apply` finds proposals only when their sheet is there
-    ids = out(*AC, "propose", "--previews", work / "previews", "--rawdir", raw, "--kinds", " ".join(k[1:] for k in KINDS), "--min-rating", n, "--out", props).splitlines()
-    if not ids: print("nothing to propose"); return
-    if eye: by_eye(boxes, eye.name, props)
-    asshot(raw, work / "asshot", ids)
-    # stage RAW clones + edited sidecars and render them with the real engine: the sheet shows what apply writes
-    stage, after = work / "stage", work / "after"  # a symlinked RAW would save the copy, but Photoshop refuses to open one
+    of = shot([f for f in fs if f.stem not in failed])
+    if not of: print("nothing to propose"); return
+    p = {f.stem: {"orient": o, "taken": t} for f, (o, t) in sorted(of.items())}
+    if eye: by_eye(boxes, eye.name, p)
+    props.write_text(json.dumps(p, indent=1))
+    if not eye: run(*AC, "propose", "--proposals", props, "--previews", work / "previews")
+    asshot(raw, work / "asshot", list(p))
+    # stage the photos + edited sidecars and render them with the real engine: the sheet shows what apply writes
+    stage, after = work / "stage", work / "after"
     for d in (stage, after): shutil.rmtree(d, ignore_errors=True)  # a killed run's stage too
     stage.mkdir()
-    def fresh(ids):  # the sidecars as apply will find them -- lens correction moves what Level finds -- plus the proposals
-        for i in ids: shutil.copy(raw / f"{i}.xmp", stage)
-        if look: write_look(look, amount, [stage / f"{i}.xmp" for i in ids], work)
-        run(*AC, "write", "--proposals", props, "--xmpdir", stage, stdout=subprocess.DEVNULL)
-        own_profile([stage / f"{i}.xmp" for i in ids])
+    def preview(todo):  # {photo: settings}: with the sidecars as apply will find them -- lens correction moves what Level finds -- and these settings in them
+        xs = {f: shutil.copyfile(f.with_suffix(".xmp"), stage / f"{f.stem}.xmp") for f in todo}  # only what is in it: a read-only one couldn't be replaced the second time
+        if look: write_look(look, amount, list(xs.values()), work)
+        put({xs[f]: new for f, new in todo.items()})
+        pictures(work, stage, after, list(todo))
     try:
-        for i in ids: clone(fs[key(i)], stage)
-        fresh(ids)
-        render(after, 1600, 8, [stage / fs[key(i)].name for i in ids])
-        # Level stays only where it measurably levels the frame. Crops come in the second render: without it, or moved along with its turn
-        redo = out(*AC, "level", "--proposals", props, "--before", work / "asshot", "--after", after).splitlines()
-        if redo:
-            fresh(redo)
-            render(after, 1600, 8, [stage / fs[key(i)].name for i in redo])
+        for f in of: (stage / f.name).symlink_to(f)
+        preview({f: LEVEL for f in of})
+        run(*AC, "level", "--proposals", props, "--before", work / "asshot", "--after", after)  # it stays only where it measurably levels the frame
+        p = json.loads(props.read_text())
+        if again := {f: proposed(p[f.stem]) for f in of if p[f.stem]["crop"]}: preview(again)  # crops come only now: without Level, or moved along with its turn
     finally: shutil.rmtree(stage)  # even when a render fails: across volumes, clones are full copies
-    p = json.loads(props.read_text()).values()
-    print(f"\n{sum(v['level'] for v in p)} to straighten, {sum(bool(v['crop']) for v in p)} to crop, "
-          f"{sum(not (v['level'] or v['crop']) for v in p)} left as shot (why: {done})")
+    print(f"\n{sum(q['level'] for q in p.values())} to straighten, {sum(bool(q['crop']) for q in p.values())} to crop, "
+          f"{sum(not proposed(q) for q in p.values())} left as shot (why: {done})")
     for f in work.glob("sheet*.jpg"): f.unlink()  # a rerun with fewer pages leaves none behind
     sheets = out(*AC, "sheet", "--proposals", props, "--before", work / "previews", "--after", after,
                  "--out", work / "sheet.jpg").splitlines()
@@ -400,28 +474,25 @@ def crop(raw, work, n, look=None, amount=0.5, eye=None):
 def apply(raw, work, dest):
     props = work / "proposals.json"
     if not props.exists(): sys.exit(f"no proposals for {raw}: run crop first")
-    p, todo = json.loads(props.read_text()), work / "apply.json"
-    xs = existing([raw / f"{i}.xmp" for i, q in p.items() if q["crop"] or q.get("level", True)], "sidecar")
-    own = framed_ones(xs)  # since `crop` ran: by the photographer, `recrop`, `lens` or an earlier `apply`
-    named("already cropped, straightened or transformed, so they stay as they are", own)
-    todo.write_text(json.dumps({x.stem: p[x.stem] for x in xs if x.stem not in own}))
-    def write():
-        ids = out(*AC, "write", "--proposals", todo, "--xmpdir", raw).splitlines()
-        own_profile([raw / f"{i}.xmp" for i in ids])
-        return ids
-    ids = guarded(raw, work, write)
-    render(dest, *JPG, found(raw, xs))
-    print(f"\nok: {len(ids)} sidecars updated, JPGs in {dest}")
+    p = {i: q for i, q in json.loads(props.read_text()).items() if proposed(q)}
+    fs = found(raw, existing([raw / f"{i}.xmp" for i in p]))
+    others = [f for f, (_, t) in shot(fs).items() if p[f.stem].get("taken", t) != t]
+    named("another photo has that name since `crop` ran, so nothing is done to it: run `crop` again", [f.stem for f in others])
+    fs = [f for f in fs if f not in others]
+    todo = {f.with_suffix(".xmp"): proposed(p[f.stem]) for f in fitting(fs)}  # not those cropped since by the photographer, `recrop`, `lens` or an earlier `apply`
+    if todo: guarded(work, list(todo), lambda: put(todo))
+    if dest: render(dest, *JPG, fs)
+    print(f"\nok: {len(todo)} sidecars updated" + (f", JPGs in {dest}" if dest else "; `export` makes the JPGs"))
 
 def export(raw, work, dest, n):
     raws = found(raw, rated(raw, n))
     render(dest, *JPG, raws)
     print(f"\nok: {len(raws)} JPGs in {dest}")
     props = work / "proposals.json"  # `crop` leaves cropped or levelled frames alone, so what has neither still waits for `apply`
-    done = {f.stem for f in raws}
-    wait = [raw / f"{i}.xmp" for i, p in json.loads(props.read_text()).items() if i in done and (p["crop"] or p.get("level", True))] if props.exists() else []
+    p = json.loads(props.read_text()) if props.exists() else {}
+    wait = [f.with_suffix(".xmp") for f in raws if f.stem in p and proposed(p[f.stem])]
     own = framed_ones(wait)
-    if wait := [x.stem for x in wait if x.stem not in own]:
+    if wait := sorted(x.stem for x in wait if x.stem not in own):
         print(f"without the proposed crop or straightening, `apply` writes it: {', '.join(wait)}")
 
 def turned(x, y, F, h, v, a):
@@ -456,7 +527,7 @@ def aim(points, F):
         r //= 5
     return best, *(max(stretch(x, y, F, *s) for x, y in points) for s in ((0, 0, 0), best))
 
-def to_sensor(x, y, o):  # a place in the photo as shown, 0-1 -> on the sensor (as in autocrop.py)
+def to_sensor(x, y, o):  # a place in the photo as shown, 0-1 -> on the sensor
     return {1: (x, y), 3: (1 - x, 1 - y), 6: (y, 1 - x), 8: (1 - y, x)}[o]
 
 def sensor(X, Y, o, w, h):  # the same place -> turned()'s points
@@ -473,23 +544,20 @@ def photo(raw, i, job):
     """What `lens` and `recrop` need to know of one photo. Stops where they can't work or would undo Transform settings; `lens`
     only replaces Horizontal, Vertical and Aspect."""
     f = photos(raw).get(key(i))
-    if f: i = f.stem  # as proposals.json spells it
-    xmp = raw / f"{i}.xmp"
-    if not f or not xmp.exists(): sys.exit(f"{i}: no {'sidecar' if f else 'photo'}")
+    if f: i = f.stem  # as the file spells it
+    if not f or not (xmp := f.with_suffix(".xmp")).exists(): sys.exit(f"{i}: no {'sidecar' if f else 'photo'}")
     c = json.loads(out("exiftool", "-q", "-q", "-j", "-n", "-Orientation", "-ImageSize", "-FocalLength", "-FocalLengthIn35mmFormat", "-FocalPlaneXResolution",
                        "-FocalPlaneResolutionUnit", "-ScaleFactor35efl", f))[0]
-    c["ImageWidth"], c["ImageHeight"] = map(int, c["ImageSize"].split())  # a Fuji's own ImageWidth is that of the JPEG inside
-    if c.setdefault("Orientation", 1) not in (1, 3, 6, 8): sys.exit(f"{i}: a mirrored photo, crop it in Lightroom: nothing written")
-    x = json.loads(out("exiftool", "-q", "-q", "-j", "-n", "-XMP-tiff:Orientation", "-XMP-crs:all", xmp))[0]
-    if x.get("Orientation", c["Orientation"]) != c["Orientation"]:  # Camera Raw follows the sidecar, the camera's JPEG doesn't
-        sys.exit(f"{i}: turned by hand in Lightroom, so crop it there: nothing written")
+    w, h = map(int, c["ImageSize"].split())  # not ImageWidth: a Fuji's is that of the JPEG inside
+    x, o = json.loads(out("exiftool", "-q", "-q", "-j", "-n", "-XMP-tiff:Orientation", "-XMP-crs:all", xmp))[0], c.get("Orientation", 1)
+    if why := unfit(o, x): sys.exit(f"{i}: {why}, so crop it there: nothing written")
     on = transform(x)
     if on.get("Upright") == 3: del on["Upright"]  # Level: the crop's turn replaces it
     said = ", ".join(f"{k} {v:g}" for k, v in on.items())
     if on.keys() - {"Horizontal", "Vertical", "Aspect"}: sys.exit(f"{i}: the photographer has set Transform ({said}), so crop it in Lightroom: nothing written")
     if on and job == "recrop":
         sys.exit(f"{i}: Transform is set ({said}). If `lens` did that, crop with `lens`; if the photographer did, in Lightroom: nothing written")
-    return i, c, x
+    return f, c, x, o, *((h, w) if o in (6, 8) else (w, h))  # width and height as shown
 
 def placed(box, turn, k, full=False):
     """A box chosen in the frame as shot (k = width / height) -> the same place in the photo turned clockwise about its middle, as
@@ -517,60 +585,55 @@ def cropped(box, turn, o, w, h):  # -> Camera Raw's crop
     v = [min(1, max(0, c)) for p in (q[k], q[k - 2]) for c in to_sensor(*p, o)]
     return dict(zip(("CropLeft", "CropTop", "CropRight", "CropBottom", "CropAngle"), (*v, -turn or 0)))
 
-def draft(raw, dest, i, tags, size, quality):  # rendered with these settings from copies: the sidecar stays as it is
+def draft(f, dest, new, size, quality):  # rendered with these settings from copies: the sidecar stays as it is
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as t:  # a folder of its own: several drafts can run at once
-        clone(f := photos(raw)[key(i)], t); shutil.copy(raw / f"{i}.xmp", t)
-        settings(tags, Path(t) / f"{i}.xmp")
+        clone(f, t); put({Path(shutil.copy(f.with_suffix(".xmp"), t)): new})
         render(dest, size, quality, [Path(t) / f.name])
 
-def cut(raw, work, i, tags, box, turn, o, w, h, write, dest):
-    """The finished JPG with this crop: a draft, or with write in the folder dest and the settings in the sidecar."""
-    tags = [*tags, "-XMP-crs:HasCrop=True", "-XMP-crs:PerspectiveUpright=Off", *(f"-XMP-crs:{k}={v:.6f}" for k, v in cropped(box, turn, o, w, h).items())]
+def cut(f, work, new, box, turn, o, w, h, write, job):
+    """The finished JPG with this crop: a draft, or with write in the job's folder and the settings in the sidecar."""
+    new = new | {"PerspectiveUpright": "0"} | crop_to(box, turn, o, w, h)
     if write:
-        guarded(raw, work, lambda: settings(tags, raw / f"{i}.xmp"))
-        render(work / dest, *JPG, [photos(raw)[key(i)]])
-    else: draft(raw, work / "drafts", i, tags, *JPG)
-    print(f"{'ok: it is in the sidecar' if write else 'a draft, no sidecar was written'}; {size(box, w, h)}: {work / (dest if write else 'drafts') / i}.jpg")
+        guarded(work, [x := f.with_suffix(".xmp")], lambda: put({x: new}))
+        render(work / job, *JPG, [f])
+    else: draft(f, work / "drafts", new, *JPG)
+    print(f"{'ok: it is in the sidecar' if write else 'a draft, no sidecar was written'}; {size(box, w, h)}: {work / (job if write else 'drafts') / f.stem}.jpg")
 
 def lens(raw, work, i, people, box, turn, write):
     """The frame turned at the people: the whole view, or cropped."""
     if write and not box: sys.exit("--write needs CROP")
     if min(people) < 0 or max(people) > 1: sys.exit("PEOPLE is a box in the uncropped photo: 0 to 1")
-    i, c, x = photo(raw, i, "lens")
-    o, w, h, mm, full = c["Orientation"], c["ImageWidth"], c["ImageHeight"], c.get("FocalLength"), c.get("FocalLengthIn35mmFormat")
+    f, c, x, o, w, h = photo(raw, i, "lens")
+    mm, full = c.get("FocalLength"), c.get("FocalLengthIn35mmFormat")
     if not full and mm:  # exiftool's factor doesn't know a Canon's crop mode
         if c.get("FocalPlaneXResolution"): full = mm * 21.64 / (math.hypot(w, h) / 2 / c["FocalPlaneXResolution"] * (10 if c.get("FocalPlaneResolutionUnit") == 3 else 25.4))  # 3: per cm
         elif c.get("ScaleFactor35efl"): full = mm * c["ScaleFactor35efl"]
-    if not full: sys.exit(f"{i}: the photo doesn't say its focal length (as on a 35 mm camera, or with the size of the sensor)")
-    F, W, H = full / 21.64, *((h, w) if o in (6, 8) else (w, h))  # W, H: as shown
-    at = lambda X, Y: sensor(X, Y, o, w, h)
+    if not full: sys.exit(f"{f.stem}: the photo doesn't say its focal length (as on a 35 mm camera, or with the size of the sensor)")
+    F, at = full / 21.64, lambda X, Y: sensor(X, Y, o, w, h)
     l, t, r, b = people
     spots, names = [at(X, Y) for X in (l, (l + r) / 2, r) for Y in (t, (t + b) / 2, b)], ("Horizontal", "Vertical", "Aspect")
     s, before, after = aim(spots, F)
     said = lambda s: ", ".join(f"{k} {v:+g}" for k, v in zip(names, s))
     now = [float(x.get(f"Perspective{k}", 0)) for k in names]
-    print(f"{i}: {mm or full:.0f} mm; at the worst spot of that box a head is {before - 1:.0%} too long as shot"
+    print(f"{f.stem}: {mm or full:.0f} mm; at the worst spot of that box a head is {before - 1:.0%} too long as shot"
           + (f", {max(stretch(*p, F, *now) for p in spots) - 1:.0%} with the sidecar's Transform, which this replaces ({said(now)})" if any(now) else "")
           + f", {after - 1:.0%} with {said(s)}")
-    tags = [f"-XMP-crs:Perspective{k}={v:+d}" for k, v in zip(names, s)]
-    if x.get("LensProfileEnable") != 1 and not developed([photos(raw)[key(i)]]): tags += ["-XMP-crs:LensProfileEnable=1", "-XMP-crs:LensProfileSetup=LensDefaults"]
+    new = {f"Perspective{k}": f"{v:+d}" for k, v in zip(names, s)}
+    if x.get("LensProfileEnable") != 1 and not developed([f]): new |= {k: LENS[k] for k in ("LensProfileEnable", "LensProfileSetup")}
     if box:
         q = [complex(*turned(*at(X, Y), F, *s)) for X, Y in ((0, 0), (1, 0), (1, 1), (0, 1))]
-        for X, Y in corners(box, turn, W, H):
+        for X, Y in corners(box, turn, w, h):
             if any(((b - a).conjugate() * (complex(*at(X, Y)) - a)).imag < 0 for a, b in zip(q, q[1:] + q[:1])):
                 sys.exit(f"the crop leaves the camera's frame at {X:.3f},{Y:.3f} (what still shows there is smeared by the lens correction): nothing written")
-        return cut(raw, work, i, tags, box, turn, o, W, H, write, "lens")
-    whole = ("Left", 0), ("Top", 0), ("Right", 1), ("Bottom", 1), ("Angle", 0)  # HasCrop=False alone leaves the crop on
-    draft(raw, work / "views", i, [*tags, "-XMP-crs:PerspectiveUpright=Off", *(f"-XMP-crs:Crop{k}={v}" for k, v in whole)], 1600, 8)
-    print(f"look at {work / 'views' / i}.jpg; no sidecar was written. Run it again with the crop in that picture as a second box; "
-          f"its height is width x {W / H / 1.5:.3f} for 3:2, x {W / H * 1.5:.3f} for 2:3, x {W / H:.3f} for a square")
+        return cut(f, work, new, box, turn, o, w, h, write, "lens")
+    draft(f, work / "views", new | WHOLE, 1600, 8)
+    print(f"look at {work / 'views' / f.stem}.jpg; no sidecar was written. Run it again with the crop in that picture as a second box; "
+          f"its height is width x {w / h / 1.5:.3f} for 3:2, x {w / h * 1.5:.3f} for 2:3, x {w / h:.3f} for a square")
 
 def recrop(raw, work, i, box, turn, write, unturned=False):
-    i, c, _ = photo(raw, i, "recrop")
-    o, w, h = c["Orientation"], c["ImageWidth"], c["ImageHeight"]
-    if o in (6, 8): w, h = h, w
-    cut(raw, work, i, [], placed(box, turn, w / h) if unturned else box, turn, o, w, h, write, "recrop")
+    f, _, _, o, w, h = photo(raw, i, "recrop")
+    cut(f, work, {}, placed(box, turn, w / h) if unturned else box, turn, o, w, h, write, "recrop")
 
 def cuts(raw, work, jpgs):
     if not jpgs.is_dir(): sys.exit(f"not a folder: {jpgs}")
@@ -589,18 +652,18 @@ def selftest():
     rating = lambda n: f'xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{n}" xmp:Label="Blue"'
     with tempfile.TemporaryDirectory() as t:
         raw, work, look = Path(t) / "raw", Path(t) / "work", Path(t) / "look.xmp"
-        raw.mkdir()
+        raw.mkdir(); work.mkdir()
         (raw / "a.xmp").write_text(xmp(rating(5))); (raw / "b.xmp").write_text(xmp(rating(3)))
         (raw / "c.XMP").write_text(xmp(rating(5)))  # written too, so it must be in the backup
-        look.write_text(xmp('xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" '
-                            'crs:Contrast2012="+20" crs:ColorVariance="7"'))
+        look.write_text(xmp('xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:SupportsAmount2="True" '
+                            'crs:Contrast2012="+20" crs:ColorVariance="7"').replace("/></rdf:RDF>", '><crs:LensBlur><rdf:Description crs:BlurAmount="9"/></crs:LensBlur></rdf:Description></rdf:RDF>'))
         orig = {f.name: f.read_bytes() for f in raw.iterdir()}
-        preset(raw, work, look, 4, 1); preset(raw, work, look, 4, 1)  # a rerun changes nothing and keeps the first backup
+        preset(raw, work, look, 4, 1); preset(raw, work, look, 4, 1)  # a rerun changes nothing
         a = (raw / "a.xmp").read_text()
-        assert "crs:Contrast2012" in a and "crs:LensProfileEnable" in a and "PresetType" not in a, a
+        assert "crs:Contrast2012" in a and "crs:LensProfileEnable" in a and "PresetType" not in a and "Amount2" not in a and a.count('BlurAmount="9"') == 1, a  # exiftool knows neither
         assert a.count("<crs:ColorVariance>7</crs:ColorVariance>") == 1, a
         assert (raw / "b.xmp").read_bytes() == orig["b.xmp"]  # rated 3: untouched
-        assert {f.name: f.read_bytes() for f in (work / f"xmp_backup_{date.today()}").iterdir()} == orig
+        assert {f.name: f.read_bytes() for f in min(work.glob("xmp_backup_*")).iterdir()} == {n: orig[n] for n in ("a.xmp", "c.XMP")}
         el, copy = Path(t) / "el", Path(t) / "copy.xmp"  # a preset copy saved by exiftool has elements, not attributes
         el.mkdir(); (el / "d.xmp").write_text(xmp(rating(5)))
         run("exiftool", "-q", "-o", copy, "-XMP-crs:PresetType=", look)
@@ -626,7 +689,7 @@ def selftest():
         tag(raw, work, frames, "tier1_must_have", "Red", True)  # label may move, the rating may not
         a = (raw / "a.xmp").read_text()
         assert a.count("cull/must_have") == 1 and "<xmp:Label>Red</xmp:Label>" in a, a
-        try: guarded(raw, work, lambda: run("exiftool", "-q", "-overwrite_original", "-XMP-xmp:Rating=1", raw / "a.xmp"))
+        try: guarded(work, [raw / "a.xmp"], lambda: run("exiftool", "-q", "-overwrite_original", "-XMP-xmp:Rating=1", raw / "a.xmp"))
         except SystemExit as e: assert "RATING/LABEL CHANGED" in str(e)
         else: raise AssertionError("rating change not caught")
         # recrop and lens on a photo made of a grey JPEG, with a stand-in for Photoshop that notes what it is given
@@ -705,27 +768,25 @@ def degrees(s):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     jobs = ap.add_subparsers(dest="job", required=True)
-    for job, args in (("look", "rawdir look min amount"), ("preset", "rawdir look min amount"), ("crop", "rawdir min look? amount --by-eye"), ("apply", "rawdir outdir --full"),
+    four, flag = dict(type=box, help="LEFT,TOP,RIGHT,BOTTOM, 0-1"), dict(action="store_true")
+    ARGS = {"min": dict(type=int, nargs="?", default=4, help="lowest rating (default 4)"),  # what isn't here is a path
+            "min?": dict(type=int, nargs="?", help="only of photos with this rating or a higher one"),
+            "--by-eye": dict(type=Path, metavar="CROPS.json", help="{photo: [left, top, right, bottom], 0-1 in its preview, or null for the whole frame}, in place of the face rule"),
+            "stars": dict(type=int, nargs="?", choices=range(1, 6), help="for every photo that has no sidecar and no stars inside"),
+            "amount": dict(type=float, nargs="?", default=0.5, help="look strength, 1 = full (default 0.5)"),
+            "outdir?": dict(type=Path, nargs="?", help="without it only the sidecars are written, and `export` makes the JPGs"),
+            "look?": dict(type=Path, nargs="?", help="the preset `preset` will write after this"),
+            "turn": dict(type=degrees, nargs="?", default=0, help="degrees clockwise"),
+            "people": four, "crop": four, "crop?": four | {"nargs": "?"}, "ids": {"nargs": "+"}, "id": {}, "key": {}, "value": {},
+            "--unturned": flag | {"help": "CROP was chosen in the frame as shot, before the turn (0,0,1,1: the whole photo)"},
+            "--write": flag | {"help": "put it into the sidecar"}, "--full": flag | {"help": f"every pixel, not {JPG[0]} px on the long edge"}}
+    for job, args in (("look", "rawdir look min amount"), ("preset", "rawdir look min amount"), ("crop", "rawdir min look? amount --by-eye"), ("apply", "rawdir outdir? --full"),
                       ("export", "rawdir outdir min --full"), ("sidecars", "rawdir stars"), ("previews", "rawdir min?"), ("decode", "rawdir ids"),
                       ("keyword", "rawdir frames key value"), ("label", "rawdir frames key value"),
                       ("lens", "rawdir id people crop? turn --write --full"), ("cuts", "rawdir jpgs"),
                       ("recrop", "rawdir id crop turn --unturned --write --full"), ("models", ""), ("selftest", "")):
         p = jobs.add_parser(job)
-        for arg in args.split():
-            if arg == "min": p.add_argument("min", type=int, nargs="?", default=4, help="lowest rating (default 4)")
-            elif arg == "min?": p.add_argument("min", type=int, nargs="?", help="only of photos with this rating or a higher one")
-            elif arg == "--by-eye": p.add_argument(arg, type=Path, metavar="CROPS.json", help="{photo: [left, top, right, bottom], 0-1 in its preview, or null for the whole frame}, in place of the face rule")
-            elif arg == "stars": p.add_argument("stars", type=int, nargs="?", choices=range(1, 6), help="for every photo that has no sidecar and no stars inside")
-            elif arg == "amount": p.add_argument("amount", type=float, nargs="?", default=0.5, help="look strength, 1 = full (default 0.5)")
-            elif arg == "look?": p.add_argument("look", type=Path, nargs="?", help="the preset `preset` will write after this")
-            elif arg == "ids": p.add_argument("ids", nargs="+")
-            elif arg == "turn": p.add_argument("turn", type=degrees, nargs="?", default=0, help="degrees clockwise")
-            elif arg == "--unturned": p.add_argument(arg, action="store_true", help="CROP was chosen in the frame as shot, before the turn (0,0,1,1: the whole photo)")
-            elif arg == "--write": p.add_argument(arg, action="store_true", help="put it into the sidecar")
-            elif arg == "--full": p.add_argument(arg, action="store_true", help=f"every pixel, not {JPG[0]} px on the long edge")
-            elif arg in ("people", "crop", "crop?"): p.add_argument(arg.rstrip("?"), type=box, nargs="?" if arg == "crop?" else None, help="LEFT,TOP,RIGHT,BOTTOM, 0-1")
-            elif arg in ("key", "value", "id"): p.add_argument(arg)
-            else: p.add_argument(arg, type=Path)
+        for arg in args.split(): p.add_argument(arg.rstrip("?"), **ARGS.get(arg, {"type": Path}))
     a = ap.parse_args([re.sub(r"^(?=-[\d.]+,)", " ", v) for v in sys.argv[1:]])  # a box with a minus in front isn't an option
     if a.job == "models": models(); print(f"ok: models in {MODELS}"); sys.exit()
     if a.job == "selftest": selftest(); sys.exit()
@@ -733,8 +794,13 @@ if __name__ == "__main__":
     raw = a.rawdir.resolve()
     if not raw.is_dir(): sys.exit(f"not a folder: {a.rawdir}")
     if not photos(raw): sys.exit(f"no photos in {a.rawdir} itself, and folders inside it aren't read")
-    work = workdir(raw)
-    dest = a.outdir.resolve() if "outdir" in a else None  # absolute: Photoshop would resolve a relative one elsewhere
+    (work := workdir(raw)).mkdir(parents=True, exist_ok=True)
+    dest = a.outdir.resolve() if vars(a).get("outdir") else None  # absolute: Photoshop would resolve a relative one elsewhere
+    if dest and dest.is_dir() and photos(dest): sys.exit(f"{a.outdir} holds photos, and a JPG there would replace the camera's own of that name: take another folder")
+    if a.job in ("preset", "apply", "keyword", "label", "sidecars") or vars(a).get("write"):  # one job after the other writes, and looks at the sidecars only then
+        lock = open(work / "lock", "w")
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: print("another job is writing in this folder, this one waits until it is done", flush=True); fcntl.flock(lock, fcntl.LOCK_EX)
     if a.job == "look": look(raw, work, a.look, a.min, a.amount)
     elif a.job == "preset": preset(raw, work, a.look, a.min, a.amount)
     elif a.job == "crop": crop(raw, work, a.min, a.look, a.amount, a.by_eye)
@@ -747,4 +813,4 @@ if __name__ == "__main__":
     elif a.job == "previews": previews(raw, work, None if a.min is None else [f.stem for f in found(raw, rated(raw, a.min))])
     elif a.job == "decode": orient(raw, work / "verify", 2560, 90, a.ids)
     elif a.job in ("keyword", "label"): tag(raw, work, a.frames, a.key, a.value, a.job == "label")
-    if a.job != "export": print(f"work folder: {work}")
+    print(f"work folder: {work}")

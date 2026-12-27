@@ -1,12 +1,13 @@
 // Render RAWs through Camera Raw (using each file's sidecar .xmp: develop + crop) to sRGB 8-bit JPEGs.
 // args: outDir, maxEdge (0 = full size, never upscales), quality (0-12), raw1, raw2, ...
 var outDir = arguments[0], maxEdge = parseInt(arguments[1], 10), q = parseInt(arguments[2], 10);
+function file(path) { return new File(path.replace(/%/g, "%25")); }  // File reads %20 in a path as a space
 var oldDialogs = app.displayDialogs, oldUnits = app.preferences.rulerUnits, ok = 0, fails = [];
 app.displayDialogs = DialogModes.NO;
 app.preferences.rulerUnits = Units.PIXELS;
 try {
   for (var i = 3; i < arguments.length; i++) {
-    var f = new File(arguments[i]), doc = null;
+    var f = file(arguments[i]), doc = null;
     try {
       doc = app.open(f);
       if (doc.bitsPerChannel != BitsPerChannelType.EIGHT) doc.bitsPerChannel = BitsPerChannelType.EIGHT;
@@ -17,7 +18,7 @@ try {
                         w >= h ? undefined : UnitValue(maxEdge, "px"), undefined, ResampleMethod.BICUBICSHARPER);
       var o = new JPEGSaveOptions();
       o.quality = q; o.embedColorProfile = true; o.formatOptions = FormatOptions.PROGRESSIVE; o.scans = 5;
-      doc.saveAs(new File(outDir + "/" + decodeURI(f.name).replace(/\.[^.]+$/, "") + ".jpg"), o, true, Extension.LOWERCASE);
+      doc.saveAs(file(outDir + "/" + decodeURI(f.name).replace(/\.[^.]+$/, "") + ".jpg"), o, true, Extension.LOWERCASE);
       ok++;
     } catch (e) {
       fails.push(decodeURI(f.name) + ": " + e);

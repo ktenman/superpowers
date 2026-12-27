@@ -18,6 +18,9 @@ Each folder gets a manifest.csv pointing at the RAW originals plus the
 per-frame notes, so the folder works as a Lightroom work queue.
 """
 import argparse, csv, glob, json, os, re, shutil, sys
+from pathlib import Path
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from photo import key, photos
 
 
 def earlier(outdir, name):
@@ -73,12 +76,12 @@ def main():
     ap.add_argument("--backup", default=None, help="backup_final.json (optional bench)")
     ap.add_argument("--previews", required=True)
     ap.add_argument("--rawdir", required=True, help="directory holding the RAW originals (read-only, only referenced in manifests)")
-    ap.add_argument("--raw-ext", default=".CR3")
     ap.add_argument("--outdir", required=True)
     a = ap.parse_args()
 
     t = json.load(open(a.tiers))
-    rp = lambda i: os.path.join(a.rawdir, i + a.raw_ext)
+    raws = photos(Path(a.rawdir))
+    rp = lambda i: raws.get(key(i), "")
     note_cols = ["must_moment", "edit_actions", "crop_note", "color_note", "retouch_note", "why"]
 
     def rows_of(vs):

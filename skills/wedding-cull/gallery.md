@@ -16,7 +16,7 @@ you render anything: the renders go through them too.
 
 Paths are relative to this skill's directory: prefix them with its absolute path. Run every `.py`
 through `uv run`, and keep the quotes, folder names have spaces. WORK is the RAW folder's work folder
-(`photo.py previews RAWDIR` prints it). OUT is the folder for the gallery, `WORK/gallery` by default or
+(`photo.py previews RAWDIR 4` prints it). OUT is the folder for the gallery, `WORK/gallery` by default or
 where the photographer wants it. List it first: if it holds a `jpg` or `psd` folder this job didn't make
 (`JPG` is the same folder on a Mac), OUT is a new folder inside it, because files of the same name are
 overwritten without a question. A PSD takes 150-500 MB: check the disk, and ask before filling a synced
@@ -28,14 +28,14 @@ folder.
 mkdir -p "WORK"/gallery/{xmp,edits} "OUT"/{jpg,psd} && cp -n "RAWDIR"/*.xmp "WORK"/gallery/xmp/
 [ -s "WORK"/gallery/raws.txt ] || (cd "RAWDIR" && find . -maxdepth 1 -type f ! -name '*.xmp' ! -name '.*' -exec stat -f '%N %z %m' {} + | sort) > "WORK"/gallery/raws.txt
 uv run photo.py export "RAWDIR" "WORK"/gallery/render
-exiftool -q -n -p '$FileName $Flash' --ext xmp "RAWDIR"
-uv run scripts/finish.py skin <the renders of the flash photos>
+exiftool -q -n -if '$Flash & 1' -p '$FileName' "WORK"/gallery/render
+uv run scripts/finish.py skin <those>
 ```
 
 - To resume an interrupted job, run the block again: it keeps the first copies of the sidecars and
   `raws.txt`, and renders what the sidecars say now. Then go on after the last photo in `log.md`.
 - The renders are the pictures Photoshop will show on opening each photo. Judge and measure on them.
-- An odd Flash number means the flash fired. Those photos get neutral whites; the others stay warm.
+- The exiftool line names the photos where the flash fired. Those get neutral whites; the others stay warm.
 - `skin` prints the shoot's own `--skin L,C`, the target for everyone whose skin is about as light as
   that of the people measured. For someone clearly darker or lighter, measure a flash photo of that
   person and use their number. Without flash photos, measure the ones in the best window light.
@@ -116,41 +116,34 @@ EDIT is `WORK/gallery/edits/<id>`.
    - `finish.py put "OUT"/jpg/<id>.jpg EDIT-new.jpg --piece X,Y EDIT-in.png EDIT-out.png` takes over only what changed.
      Compare with the old JPG at 100%: an invented thing or person, a smear, a patch without grain, a shadow of nothing
      mean another selection. After three tries leave the thing and say so.
-   - Move the old JPG into `replaced` beside the gallery, put the new one in its place. The PSD still has the thing.
+   - Move the old JPG into `OUT/replaced`, under a name still free there, then put the new one in its place. The PSD still has the thing.
 8. **Log** one line in `WORK/gallery/log.md`: `<id>: left <upright> -0.4, right <upright> -1.2, turn
    -0.8; boxes <what>; crop <what it takes out>; removed <what, where>; MATCH`.
 
 ## 5. Look at the set
 
-- Number the JPGs in the order taken, `NNN_<id>.jpg`, then make a sheet:
-  `magick montage -define jpeg:size=840x840 -font /System/Library/Fonts/Supplemental/Arial.ttf -label '%t' "OUT"/jpg/*.jpg -tile 6x -geometry 420x420+6+6 "WORK"/gallery/sheet.jpg`
+- Number the JPGs in the order taken, `NNN_<id>.jpg`, then make sheets of 36:
+  `magick montage -define jpeg:size=840x840 -font /System/Library/Fonts/Supplemental/Arial.ttf -label '%t' "OUT"/jpg/*.jpg -tile 6x6 -geometry 420x420+6+6 "WORK"/gallery/sheet-%02d.jpg`
   (two cameras: line up their clocks first, pipeline.md rule 2).
 - Check the edit and look for photos to drop as in `review.md`, steps 1 and 2, with the photos also
   compared with their neighbours in the same light: none darker, warmer or more crooked. The
   photographer's rating outranks a reviewer's taste. Another crop or turn means step 4 again with other
   numbers: `recrop` and `lens` render the RAW with its sidecar, without the PSD's layers. If only `lens`
   can help, write it once the photographer agrees, then start that photo again from its new render.
-- After a redo or a drop, replace or remove the numbered JPG, close the gaps in the numbers and make the
-  sheet again.
+- After a redo or a drop, move the old numbered JPG into `OUT/replaced`. What was removed from a redone photo
+  (log.md) has to be removed again. After the last one, close the gaps in the numbers, delete the old `sheet-*.jpg`
+  and make the sheets again.
 
 ## 6. Hand over
 
 - Both print nothing if the originals are untouched:
   `for f in "WORK"/gallery/xmp/*.xmp; do cmp "$f" "RAWDIR/$(basename "$f")"; done` and
-  `(cd "RAWDIR" && find . -maxdepth 1 -type f ! -name '*.xmp' ! -name '.*' -exec stat -f '%N %z %m' {} + | sort) | diff - "WORK"/gallery/raws.txt`.
+  the `(cd "RAWDIR" && find ...)` of step 1 again, with `| diff - "WORK"/gallery/raws.txt` behind it.
   A sidecar that `lens --write` changed in step 5 differs on purpose. Any other difference can be the
   photographer's own change since step 1: name the files, restore nothing unasked.
-- Show the sheet and tell the photographer: the folder and the count; the size (JPGs sRGB, at most 5088 px
+- Show the sheets and tell the photographer: the folder and the count; the size (JPGs sRGB, at most 5088 px
   on the long edge without `--full`, PSDs full size); the photos left out, each with its reason; the close calls; faces to
   check at 100%; blemishes you saw and left alone; each thing that was removed, by photo, and that Adobe's AI made
   the background there; that turn, crop and colour are in the PSDs and JPGs,
   not in Lightroom, so an export from there won't have them; that the colours can still be changed in the
   PSD's layers, but another turn or crop starts from the RAW again.
-
-## Why the numbers aren't automatic
-
-On one shoot (64 rated, 33 finished): of 14 automatic tilt readings of 0.5° or more, 8 came from
-sleeves, straps or perspective, and one clearly tilted photo read 0.4. Automatic boxes round the
-strongest colour hit a person, a painting or a cake on 15 of 21 flash photos. Not one automatic
-crop was used: on 4 photos it cut shoes, a hand, a jacket or an arm. Finding these takes a look;
-`finish.py` does the arithmetic.
