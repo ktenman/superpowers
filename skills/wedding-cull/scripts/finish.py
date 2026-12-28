@@ -12,7 +12,8 @@ them as photoshop-mcp calls, and compare the JPG Photoshop saved with the plan. 
   plan  IMG flash|noflash OUTDIR --skin L,C [--rotate DEG] [--crop LEFT,TOP,SIZE] [--box L,T,R,B ...]
                                      plan.json, plan.jpg (0.1 grid, boxes, what the crop cuts), after.jpg (the result)
   steps OUTDIR/plan.json DOC W H OUT.psd OUT.jpg   one call per line; DOC W H = what open_image returned
-  check OUTDIR/after.jpg OUT.jpg     MATCH, or OFF (exit 1). Both: --full for a JPG with every pixel, not 5088 px
+  check OUTDIR/after.jpg OUT.jpg     MATCH and how many photos of list.csv are finished, or OFF (exit 1).
+                                     steps and check: --full for a JPG with every pixel, not 5088 px
   put   IMG OUT --piece X,Y BEFORE.png AFTER.png ...   brings repaired pieces of IMG back to their places: only what changed in them
                                      comes over, with a soft edge. Repeat --piece for more; it prints what changed
 
@@ -25,12 +26,12 @@ What the layers do, measured in Photoshop 2027 on 16-bit charts:
   fade          Vibrance layer at Saturation -100 and low opacity: calms a colour, keeps its hue (dE 0.1). The same
                 slider at -20 or -35 turns orange skin pink and red light magenta.
 """
-import argparse, contextlib, io, json, os, subprocess, sys, tempfile
+import argparse, contextlib, csv, io, json, os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 import cv2, numpy as np
 from autocrop import detector, grid, part, saved, subject, uprights
-from photo import JPG as SAVED
+from photo import JPG as SAVED, key
 
 LONG, (JPG, QUALITY) = 1600, SAVED  # long edge in px: measured at, saved at; JPEG quality
 WHITES = (1, 3)         # a*, b* for whites under flash: a trace of warmth, as in the edit the photographer approved
@@ -257,6 +258,16 @@ def difference(after, final):
     small = lambda m: lab(cv2.resize(m, (32, round(32 * after.shape[0] / after.shape[1])), interpolation=cv2.INTER_AREA)[..., ::-1] / 255)
     return np.linalg.norm(small(after) - small(final), axis=-1)
 
+def finished(after, final):
+    """How many of the photos that WORK/gallery/list.csv keeps have their JPG, numbered or not. Nothing without that list."""
+    folder = lambda f, *up: os.path.join(os.path.dirname(os.path.abspath(f)), *up)
+    try:
+        with open(folder(after, "..", "..", "list.csv"), encoding="utf-8-sig", newline="") as f:
+            keep = {key(r[0].strip()) for r in csv.reader(f) if len(r) > 1 and r[1].strip().lower() == "keep"}
+    except (OSError, ValueError, csv.Error): return ""  # none, or not one that can be counted
+    there = {key(s) for n in os.listdir(folder(final)) if n[-4:].lower() == ".jpg" for s in (n[:-4], n[4:-4])}
+    return f", {len(keep & there)} of {len(keep)} finished" if keep else ""
+
 def check(a):
     """32 photos saved right: mean up to 1.3, worst cell up to 4.1. A layer, mask, turn or crop left out on the same
     photos: mean from 1.9 or worst cell from 10. Brightness off by 0.15 EV still says MATCH: look at the preview too."""
@@ -269,7 +280,7 @@ def check(a):
     if not (b"ICC_PROFILE" in data and b"sRGB" in data): off.append("no sRGB profile, see Camera Raw's workflow options")
     if max(final.shape[:2]) > JPG: off.append(f"over {JPG} px")
     print(f"dE {d.mean():.1f} on average, {d.max():.1f} at {(x + .5) / d.shape[1]:.2f},{(y + .5) / d.shape[0]:.2f}  {final.shape[1]}x{final.shape[0]}  "
-          + ("OFF: " + ", ".join(off) if off else "MATCH"))
+          + ("OFF: " + ", ".join(off) if off else "MATCH" + finished(a.after, a.final)))
     return bool(off)
 
 def put(a):
@@ -360,6 +371,12 @@ def selftest():
             with open(f"{d}/{name}.jpg", "ab") as f: f.write(profile)
         with contextlib.redirect_stdout(io.StringIO()):
             assert [run(check, after=f"{d}/good.jpg", final=f"{d}/{n}.jpg") for n in ("good", "wrong", "bare")] == [False, True, True]
+        # and says how many photos of the list are finished: numbered or not, without one that is out or not in the folder yet (IMG_12 isn't IMG_1)
+        os.makedirs(f"{d}/gallery/edits/IMG_2"); os.makedirs(f"{d}/jpg")
+        for f in "gallery/edits/IMG_2/after", "jpg/IMG_2", "jpg/001_IMG_12", "jpg/IMG_4": shutil.copy(f"{d}/good.jpg", f"{d}/{f}.jpg")
+        with open(f"{d}/gallery/list.csv", "w") as f: f.write("photo,decision,why,stand-in\nIMG_1,keep,\"sharp, laughing\",\nIMG_2, Keep ,the lake,\nIMG_3,keep,,\nIMG_4,out,a repeat,IMG_1\nIMG_12,keep,,\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out: run(check, after=f"{d}/gallery/edits/IMG_2/after.jpg", final=f"{d}/jpg/IMG_2.jpg")
+        assert "MATCH, 2 of 4 finished" in out.getvalue(), out.getvalue()
         # put: a spot was removed from a piece, and the tool that did it changed the rest of the piece by a hair
         photo = np.random.default_rng(1).integers(60, 200, (600, 900, 3), np.uint8)
         piece = photo[200:400, 300:600]
