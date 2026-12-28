@@ -72,13 +72,13 @@ Then count, for each photo, how many of the four want it out:
 
 | Votes | What to do |
 |---|---|
-| 2 to 4 | it goes on the list |
-| 1 | look at it beside its neighbours; it goes on the list if you see the fault too |
+| 1 to 4, and it is the only one of a person, a pair, an animal, a joke, a place of the story, or of this person at this place | it stays, as a close call |
+| 2 to 4, any other | it goes on the list |
+| 1, any other | look at it beside its neighbours; it goes on the list if you see the fault too |
 | 0 | it stays |
 
-If the shoot's other frames are at hand, look at the ones around each photo on the list: a better one of
-the same moment is a swap, and a swap beats a drop. The only photo of a person, a pair or a place stays, as
-a close call.
+If the shoot's other frames are at hand, look at the ones around each photo on the list and each close call: a
+better one of the same moment is a swap, and a swap beats a drop.
 
 ## 3. The score
 
@@ -93,9 +93,13 @@ which is which, two of them see the old one first, two the new one.
 
 Choosing goes scene by scene and passes over the quiet frames. Two fresh subagents look through sheets of
 all frames of the shoot, with the chosen ones framed, for what the gallery lacks: unposed moments, hands,
-details, rooms, everybody together. Copy the photo and sidecar of what they find into a new folder in REVIEW,
-rate the copies 4 (`exiftool -overwrite_original -XMP:Rating=4 "FOLDER"/*.xmp`), run `preset` and `export` on
-that folder, check the JPGs as in step 1, and show them to the four from step 2, mixed with photos that are in
+details, rooms, everybody together, and small things inside a frame, chosen or not, that would be a photo of
+their own: an animal, a face, somebody at work. For these they give a box in the frame (not on the sheet),
+LEFT,TOP,RIGHT,BOTTOM from 0 to 1; half the width of a 45-megapixel frame is still 4096 px. Copy the photo and
+sidecar of what they find into a new folder in REVIEW (as `<id>b`, `<id>c` for a frame that is in the gallery already
+or has two finds in it), rate the copies 4 (`exiftool -overwrite_original -XMP:Rating=4 "FOLDER"/*.xmp`), run
+`preset` and `export` on that folder, and for a box `recrop "FOLDER" ID BOX`, whose draft takes the place of the
+exported JPG. Check the JPGs as in step 1, and show them to the four from step 2, mixed with photos that are in
 already: each says for every photo whether it belongs in. Two votes and it goes on the list.
 
 ## 5. One list

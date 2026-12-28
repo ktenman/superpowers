@@ -28,7 +28,7 @@ folder.
 mkdir -p "WORK"/gallery/{xmp,edits} "OUT"/{jpg,psd} && cp -n "RAWDIR"/*.xmp "WORK"/gallery/xmp/
 [ -s "WORK"/gallery/raws.txt ] || (cd "RAWDIR" && find . -maxdepth 1 -type f ! -name '*.xmp' ! -name '.*' -exec stat -f '%N %z %m' {} + | sort) > "WORK"/gallery/raws.txt
 uv run photo.py export "RAWDIR" "WORK"/gallery/render
-exiftool -q -n -if '$Flash & 1' -p '$FileName' "WORK"/gallery/render
+exiftool -q -n -if '$Flash & 1' -p '$Directory/$FileName' "WORK"/gallery/render
 uv run scripts/finish.py skin <those>
 ```
 
@@ -54,9 +54,10 @@ and go on.
   frames it takes for duplicates 3 stars: of a jump or a throw look at those too, the best moment may be one.
 - **Nobody goes missing.** Everyone who is a subject in a rated photo (posed, or the focus of a candid)
   is in at least one kept photo. Drop a repeat only when that holds for everyone in it.
-- `WORK/gallery/list.csv` names every rated photo: keep or out, why, and for a repeat the frame that
-  stands in for it. Nothing is deleted or re-rated.
-- Show the photographer the kept and the left-out photos, a sheet of each (step 5 has the command), and
+- `WORK/gallery/list.csv` names every rated photo, `<id>,keep|out,why,<stand-in>` with the frame that stands in
+  for a repeat. Change it whenever the choice changes: `check` counts by it. Nothing is deleted or re-rated.
+- Show the photographer the kept and the left-out photos, a sheet of each (step 5 has the command; here with the
+  pictures in `WORK/gallery/render`, and `out-%02d.jpg` for the left-out ones), and
   get an OK before you finish the rest. If they asked you not to stop, show them and go on.
 
 ## 4. One photo at a time
@@ -102,7 +103,8 @@ EDIT is `WORK/gallery/edits/<id>`.
    and find the cause before you open the photo again.
    (Photoshop in another language: where `Background` is printed, use the bottom layer's name from
    `photoshop_get_layers`.)
-6. **Check.** `finish.py check EDIT/after.jpg OUT/jpg/<id>.jpg` says MATCH. On OFF, open the photo again
+6. **Check.** `finish.py check EDIT/after.jpg OUT/jpg/<id>.jpg` says MATCH and how many photos of list.csv are
+   finished: "41 of 63 finished" goes into your next line in the chat, each time. On OFF, open the photo again
    and redo the photo. OFF twice means its render is probably older than its sidecar: export and plan it
    again.
 7. **What doesn't belong** and no crop loses: a bin, a sign, a cable, a stranger cut by the edge. Ask the photographer
@@ -130,9 +132,12 @@ EDIT is `WORK/gallery/edits/<id>`.
   photographer's rating outranks a reviewer's taste. Another crop or turn means step 4 again with other
   numbers: `recrop` and `lens` render the RAW with its sidecar, without the PSD's layers. If only `lens`
   can help, write it once the photographer agrees, then start that photo again from its new render.
-- After a redo or a drop, move the old numbered JPG into `OUT/replaced`. What was removed from a redone photo
-  (log.md) has to be removed again. After the last one, close the gaps in the numbers, delete the old `sheet-*.jpg`
-  and make the sheets again.
+- A photo done again is saved as `<id>-redo`, JPG and PSD. What was removed from the old one (log.md) has to be removed
+  again. Then two fresh subagents choose between the two: equally large, sides swapped for the second, without
+  hearing which is which. When both prefer the old one, it stays. No vote on what the photographer asked for, or on a
+  crop that won the vote of review.md. The loser goes into `OUT/replaced`, JPG and PSD; the winner gets the old names.
+- After a drop, move the numbered JPG into `OUT/replaced`. After the last change, close the gaps in the numbers, delete
+  the old `sheet-*.jpg` and `out-*.jpg` and make the sheets again.
 
 ## 6. Hand over
 
@@ -141,9 +146,23 @@ EDIT is `WORK/gallery/edits/<id>`.
   the `(cd "RAWDIR" && find ...)` of step 1 again, with `| diff - "WORK"/gallery/raws.txt` behind it.
   A sidecar that `lens --write` changed in step 5 differs on purpose. Any other difference can be the
   photographer's own change since step 1: name the files, restore nothing unasked.
-- Show the sheets and tell the photographer: the folder and the count; the size (JPGs sRGB, at most 5088 px
+- Show the sheets, also those of the photos left out, and tell the photographer: the folder and the count; how many
+  photos have the main thing on a third, how many in the middle on purpose, how many on neither and why (the
+  `thirds` fields); what the comparison of every photo with the camera's own picture showed;
+  the size (JPGs sRGB, at most 5088 px
   on the long edge without `--full`, PSDs full size); the photos left out, each with its reason; the close calls; faces to
   check at 100%; blemishes you saw and left alone; each thing that was removed, by photo, and that Adobe's AI made
   the background there; that turn, crop and colour are in the PSDs and JPGs,
   not in Lightroom, so an export from there won't have them; that the colours can still be changed in the
   PSD's layers, but another turn or crop starts from the RAW again.
+
+## Nine in one picture
+
+The people whose day or trip it is belong in the middle, together and large, even when another photo is better. Theirs
+is mostly in landscape format, so the middle is wide: 7500 x 6000 px, white, a border of 273 px, gaps of 75 px.
+
+| Place | Size | Left,top |
+|---|---|---|
+| middle, the people together | 3764 x 2280 (a 3:2 photo loses 9% of its height: not a head, not the feet) | 1868,1860 |
+| an upright photo on each side of it | 1520 x 2280 | 273,1860 and 5707,1860 |
+| three in landscape format above, three below | 2268 x 1512 | 273, 2616 and 4959 across; 273 and 4215 down |

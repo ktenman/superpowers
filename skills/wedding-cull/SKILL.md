@@ -7,11 +7,13 @@ description: Use when finishing or culling a photo shoot, wedding or not, from t
 
 Edits go into the XMP sidecars and render through Adobe's own engine. RAW pixels are never touched, Lightroom can still undo everything, and the JPGs come out of Photoshop/Camera Raw. Every job runs through `photo.py` next to this file; the full wedding cull is in `pipeline.md`, finishing a gallery photo by photo in Photoshop in `gallery.md`, checking a finished one in `review.md`.
 
+When this conversation has been summarized, read the page of your job again before you go on: only this page comes back by itself.
+
 ## Hard rules
 
 1. Never modify RAW originals; work files live outside the RAW folder.
 2. Before writing sidecars, tell the user which photos and which settings change, and get an OK (`sidecars` only adds missing ones: run it and say so). Every job first copies the sidecars it is about to change into its own `xmp_backup_<date>_<time>_<job>/` in the work folder. It stops, and names the ones to copy back, if a rating or, except in `label`, a colour label moved during the write. Copy a sidecar aside before you change it with exiftool yourself. Never clobber `xmp:Rating`.
-3. Copies, never moves. Only a finished JPG makes room for its new version: into a folder `replaced` beside the gallery, under a name still free there (`mv -n` onto a taken one moves nothing and doesn't say so).
+3. Copies, never moves. Only a finished JPG and its PSD make room for a new version: into a folder `replaced` beside the gallery, under a name still free there (`mv -n` onto a taken one moves nothing and doesn't say so).
 4. Previews: `magick -auto-orient`, never `-rotate` (sips leaves a portrait RAW as landscape pixels plus an orientation tag).
 5. No invented numbers: no confidence %, no "focus confirmed" from a preview, edit direction in words.
 
@@ -51,6 +53,7 @@ Run `uv run <this-skill-dir>/photo.py <job> ...` from any folder; `--help` lists
 | a wedding culled | read `pipeline.md` | |
 | a finished gallery: no repeats, tilt, crop and colours fixed photo by photo | read `gallery.md` | |
 | a finished gallery checked, thinned out or scored | read `review.md` | |
+| the best nine in one picture (a collage) | read `gallery.md`, "Nine in one picture" | |
 
 - Vetoes: `proposals.json` in the work folder maps file-name stem → proposal, with the reason in `"why"`. Set a frame's `"crop"` to `null` to keep only the straightening, its `"level"` to `false` to drop the straightening (or `true` to force it where the check left the frame as shot); delete its entry to leave it as shot. Rerunning `crop` rebuilds the file and loses the vetoes, but not a `null` in CROPS.json.
 - Run `preset` before `crop`, or give `crop` the PRESET.xmp and AMOUNT that `preset` will get: its renders, and with them the straightening check and the sheet, need the lens correction and look `apply` will find.
@@ -77,6 +80,7 @@ Photographers judge an edit against what they saw on the camera, so the checks m
 
 ## Tell the user
 
+- While you work through photos, begin the description of every command with how far you are: "24 of 63: tilt".
 - Frames with no photo beside the sidecar (PSD-only) are skipped; those export from Photoshop.
 - Strong crops, and crops of crop-mode RAWs, come out under 5088px, because export never upscales.
 - Upright=Level was verified in Photoshop/Camera Raw renders, not in Lightroom itself.
